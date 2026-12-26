@@ -51,7 +51,7 @@ legend{font-weight:600;padding:0;margin-bottom:.5rem}
 .rack canvas{display:block;width:100%;height:112px}
 .hol{margin-top:2.5rem}
 .strip{overflow-x:auto}
-.strip img{display:block;width:100%;min-width:1000px;height:auto}
+.strip canvas{display:block;width:100%;min-width:1200px;aspect-ratio:1408/190}
 
 .papers{margin:0 0 2rem;display:grid;grid-template-columns:1fr 1fr;gap:1.8rem 3rem}
 .papers dt{font-weight:600;font-size:1.15rem;line-height:1.4;margin-bottom:.35rem}
