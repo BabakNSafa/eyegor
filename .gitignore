@@ -1,0 +1,10 @@
+# build output
+dist/
+build/
+*.spec
+__pycache__/
+*.pyc
+
+# personal state (never commit)
+eyegor_data.json
+eyegor.lock

@@ -1,0 +1,77 @@
+name: Build Eyegor
+
+# Builds the Windows .exe and the macOS .app.
+# - Every push to main: builds both and keeps them as workflow artifacts.
+# - Pushing a tag like v1.4: also publishes them on a GitHub Release.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact: Eyegor-Windows
+          - os: macos-latest          # Apple Silicon (M1 and newer)
+            artifact: Eyegor-macOS
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build tools
+        run: python -m pip install pyinstaller pillow
+
+      - name: Check the code compiles
+        run: python -m py_compile eyegor.pyw
+
+      - name: Build Windows exe
+        if: runner.os == 'Windows'
+        run: >
+          python -m PyInstaller --noconfirm --onefile --noconsole --name Eyegor
+          --icon assets/eyegor.ico --add-data "assets;assets" eyegor.pyw
+
+      - name: Package Windows zip
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Copy-Item scripts/install-windows.ps1, scripts/uninstall-windows.ps1 dist/
+          Compress-Archive -Path dist/* -DestinationPath Eyegor-Windows.zip
+
+      - name: Build macOS app
+        if: runner.os == 'macOS'
+        run: |
+          python -m PyInstaller --noconfirm --windowed --name Eyegor \
+            --icon assets/eyegor-icon.png --add-data "assets:assets" \
+            --osx-bundle-identifier org.safalab.eyegor eyegor.pyw
+          ditto -c -k --keepParent dist/Eyegor.app Eyegor-macOS.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.artifact }}.zip
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: out/*.zip
+          generate_release_notes: true

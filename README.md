@@ -1,0 +1,119 @@
+<p align="center">
+  <img src="assets/safa-lab-logo.png" alt="Safa Lab logo" width="180">
+</p>
+
+<h1 align="center">Eyegor</h1>
+<p align="center"><b>The walking-eyeball break buddy</b><br>Made by <b>Safa Lab</b></p>
+
+<p align="center">
+  <img src="assets/eyegor-icon.png" alt="Eyegor, a cartoon eyeball with legs and red sneakers" width="120">
+</p>
+
+Eyegor is a small desktop pet for Windows and macOS. It's a cartoon eyeball with legs that strolls along your taskbar and reminds you to **drink water** and **get up and walk** when you've been working too hard. It also shares short, sourced **research findings** about eyes, screens, water and breaks.
+
+It's calm most of the time, with the occasional silly moment: it dances, spins, trips, sneezes and naps when you're away. Double-click it and it stays put.
+
+---
+
+## Download and install
+
+Download the latest build from this repository's **Releases** page. You can also open the **Actions** tab, pick the latest successful run and download it under *Artifacts*.
+
+### Windows
+1. Download `Eyegor-Windows.zip` and unzip it.
+2. Right-click `install-windows.ps1` and choose **Run with PowerShell**. Or run:
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File .\install-windows.ps1
+   ```
+   This copies Eyegor to `%LOCALAPPDATA%\Programs\Eyegor`, adds it to the Start menu and makes it start when you log in.
+3. To remove it, run `uninstall-windows.ps1`.
+
+> Windows SmartScreen or antivirus software may warn about an unsigned app. Choose *More info → Run anyway*, or ask IT to allow it.
+
+### macOS (Apple Silicon)
+1. Download `Eyegor-macOS.zip`, unzip it and drag **Eyegor.app** into *Applications*.
+2. The app isn't signed by Apple, so the first time, **Control-click Eyegor.app → Open → Open**.
+3. To have Eyegor start at login, right-click (Control-click) Eyegor and choose **Settings → Start Eyegor at login**.
+
+> The macOS version is a port of the Windows app and **has not been tested on a Mac yet**. Please report anything odd (see [Contributing](#contributing)).
+
+---
+
+## Using Eyegor
+
+| Do this | What happens |
+|---|---|
+| **Click** Eyegor | Boop! While it's reminding you, a click means "done". |
+| **Double-click** Eyegor | It stays put (a little red pin appears). Reminders still come. |
+| **Click** a staying-put Eyegor | Sets it free again (or means "done" if it's reminding you). |
+| **Drag** Eyegor | Pick it up and throw it. |
+| **Right-click** (Mac: Control-click) | Today's stats, snooze, research, settings, About page, quit. |
+
+When Eyegor reminds you, it jumps and shows a speech bubble. If you ignore it for 90 seconds, it follows your cursor with puppy eyes. After 6 minutes it gives up and asks again 10 minutes later.
+
+Everything is explained in the **[User guide](docs/USER_GUIDE.md)**, and inside the app under **right-click → About Eyegor**.
+
+### Settings (right-click → Settings)
+- **Water reminder:** every 15–90 minutes of active work (default 30).
+- **Walk reminder:** after 25–90 minutes of non-stop work (default 50).
+- **A break counts after:** 2–15 minutes away from the computer (default 5).
+- **Where I walk:** only on the taskbar (default), or anywhere on the desktop.
+- **How much I talk:** Quiet, Normal or Chatty.
+- **Share research findings**, **20-20-20 eye-break nudges**, **Remind me sooner when I work intensely**.
+- **Start Eyegor with Windows / at login**, and **Reset today's counts**.
+
+---
+
+## The research
+
+Eyegor's reminders and chatter include short findings, each with its source. The current set covers blinking during screen use, the 20-20-20 rule, digital eye strain, outdoor time and myopia, mild dehydration and cognition or mood, breaking up sitting with walks, walking and creativity, and micro-breaks.
+
+- Every reference was checked against its **PubMed** record (title, authors, year, DOI). The full list, with DOI links, is in **[docs/RESEARCH.md](docs/RESEARCH.md)**.
+- Each finding summarizes the paper's **abstract**. The full papers were not read.
+- A **daily refresh** can add new findings. New findings arrive as *pending* and Eyegor only shares them **after you approve them** (right-click → Tell me some research → Review new research). See **[docs/DAILY_RESEARCH_REFRESH.md](docs/DAILY_RESEARCH_REFRESH.md)**.
+
+Eyegor is a friendly nudge, **not medical advice**.
+
+---
+
+## Privacy
+
+- Eyegor only asks the operating system **when** the keyboard or mouse was last used (Windows: `GetLastInputInfo`, macOS: `CGEventSourceSecondsSinceLastEventType`). It never sees **what** you type, which apps you use, or anything on your screen.
+- It sends nothing over the network. Clicking a source link opens the DOI in your browser.
+- Your settings and counts stay on your computer:
+  - Windows: `eyegor_data.json` next to `Eyegor.exe`.
+  - macOS: `~/Library/Application Support/Eyegor/`.
+- Research facts are in `Documents/Eyegor/eyegor_facts.json`.
+
+---
+
+## Building from source
+
+Eyegor is a single Python file (`eyegor.pyw`) that uses only the standard library (tkinter + ctypes). To build it yourself, see **[docs/DEVELOPING.md](docs/DEVELOPING.md)**.
+
+```powershell
+# Windows: run without building
+pythonw eyegor.pyw
+# Windows: build dist\Eyegor.exe
+.\scripts\build-windows.ps1
+```
+```sh
+# macOS: build dist/Eyegor.app
+sh scripts/build-mac.sh
+```
+
+GitHub Actions builds both apps on every push to `main`. Pushing a tag such as `v1.4` also publishes a Release.
+
+---
+
+## Contributing
+
+Lab members: open an Issue for bugs or ideas (Mac testers especially welcome!), or make a branch and open a pull request.
+
+## Credits
+
+**Made by Safa Lab.** Eyegor was designed and coded with help from Claude (Anthropic's AI assistant). The research summaries were drafted with AI assistance and checked against PubMed, and a lab member reviews them before they're shared. The logo shows the lab's own iris images.
+
+## License
+
+No license has been chosen yet, so all rights are reserved by Safa Lab for now. Please don't redistribute outside the lab until the PI picks a license.

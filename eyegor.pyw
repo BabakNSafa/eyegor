@@ -1,0 +1,1438 @@
+﻿"""
+Eyegor - a little walking eyeball that wanders your desktop and reminds you
+to drink water and take walking breaks when you've been working too hard.
+Made by Safa Lab.
+
+Run:  pythonw eyegor.pyw      (Windows, no console window)
+      python3 eyegor.pyw      (macOS / with console, for debugging)
+
+Left-click  : boop Eyegor (or say "done!" when it is reminding you)
+Drag        : pick Eyegor up and throw it
+Right-click : menu (stats, snooze, research, settings, about, quit)
+              (on a Mac: Control-click or two-finger click)
+
+Only standard-library Python (tkinter + ctypes). Windows and macOS.
+Eyegor only asks the operating system *when* the keyboard or mouse was last
+used (Windows: GetLastInputInfo, macOS: CGEventSourceSecondsSinceLastEventType).
+It never sees *what* you type.
+"""
+
+import ctypes
+import json
+import math
+import os
+import plistlib
+import random
+import subprocess
+import sys
+import time
+import tkinter as tk
+from collections import deque
+from datetime import date
+
+IS_WIN = sys.platform == "win32"
+IS_MAC = sys.platform == "darwin"
+VERSION = "1.4"
+MAKER = "Safa Lab"
+FROZEN = getattr(sys, "frozen", False)
+RES_DIR = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+
+
+def resource(*parts):
+    return os.path.join(RES_DIR, *parts)
+
+
+# ================================================================ Windows
+if IS_WIN:
+    import ctypes.wintypes as wt
+
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except Exception:
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
+
+    class LASTINPUTINFO(ctypes.Structure):
+        _fields_ = [("cbSize", wt.UINT), ("dwTime", wt.DWORD)]
+
+    def last_input_tick():
+        lii = LASTINPUTINFO()
+        lii.cbSize = ctypes.sizeof(lii)
+        ctypes.windll.user32.GetLastInputInfo(ctypes.byref(lii))
+        return lii.dwTime
+
+    def idle_seconds():
+        now = ctypes.windll.kernel32.GetTickCount()
+        return ((now - last_input_tick()) & 0xFFFFFFFF) / 1000.0
+
+    def work_area(root=None):
+        r = wt.RECT()
+        ctypes.windll.user32.SystemParametersInfoW(0x30, 0, ctypes.byref(r), 0)
+        return r.left, r.top, r.right, r.bottom
+
+    def documents_dir():
+        buf = ctypes.create_unicode_buffer(260)
+        if ctypes.windll.shell32.SHGetFolderPathW(None, 5, None, 0, buf) == 0 and buf.value:
+            return buf.value
+        return os.path.join(os.path.expanduser("~"), "Documents")
+
+    DATA_DIR = os.path.dirname(sys.executable) if FROZEN else os.path.dirname(os.path.abspath(__file__))
+    UI_FONT, SYMBOL_FONT = "Segoe UI", "Segoe UI Symbol"
+    STARTUP_FILE = os.path.join(os.environ.get("APPDATA", ""),
+                                r"Microsoft\Windows\Start Menu\Programs\Startup\Eyegor.lnk")
+
+    def _launch_command():
+        if FROZEN:
+            return sys.executable, ""
+        pyw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+        return pyw, f'"{os.path.abspath(__file__)}"'
+
+    def set_startup(on):
+        """Add or remove a shortcut in the Windows Startup folder."""
+        if not on:
+            try:
+                os.remove(STARTUP_FILE)
+            except FileNotFoundError:
+                pass
+            return True
+        target, args = _launch_command()
+        ps = ("$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:LNK);"
+              "$s.TargetPath=$env:TGT;$s.Arguments=$env:ARG;$s.WorkingDirectory=$env:WD;$s.Save()")
+        env = dict(os.environ, LNK=STARTUP_FILE, TGT=target, ARG=args, WD=os.path.dirname(target))
+        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], env=env,
+                           creationflags=0x08000000, capture_output=True)
+        return r.returncode == 0 and startup_enabled()
+
+    def already_running():
+        """Only one Eyegor at a time (e.g. startup copy + manual launch)."""
+        global _mutex
+        _mutex = ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\EyegorDesktopPet")
+        return ctypes.windll.kernel32.GetLastError() == 183
+
+# ================================================================ macOS
+elif IS_MAC:
+    import fcntl
+
+    _cg = ctypes.cdll.LoadLibrary(
+        "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
+    _cg.CGEventSourceSecondsSinceLastEventType.restype = ctypes.c_double
+    _cg.CGEventSourceSecondsSinceLastEventType.argtypes = [ctypes.c_int32, ctypes.c_uint32]
+
+    def idle_seconds():
+        # kCGEventSourceStateCombinedSessionState = 0, kCGAnyInputEventType = ~0
+        return float(_cg.CGEventSourceSecondsSinceLastEventType(0, 0xFFFFFFFF))
+
+    def last_input_tick():
+        return None
+
+    def work_area(root=None):
+        if root is None:
+            return 0, 25, 1440, 820
+        w, h = root.winfo_screenwidth(), root.winfo_screenheight()
+        return 0, 25, w, h - 75          # leave room for the menu bar and the Dock
+
+    def documents_dir():
+        return os.path.join(os.path.expanduser("~"), "Documents")
+
+    DATA_DIR = os.path.join(os.path.expanduser("~"), "Library", "Application Support", "Eyegor")
+    UI_FONT, SYMBOL_FONT = "Helvetica Neue", "Apple Symbols"
+    STARTUP_FILE = os.path.join(os.path.expanduser("~"), "Library", "LaunchAgents", "org.safalab.eyegor.plist")
+
+    def _launch_command():
+        if FROZEN:
+            return [sys.executable]
+        return [sys.executable, os.path.abspath(__file__)]
+
+    def set_startup(on):
+        """Add or remove a LaunchAgent so Eyegor starts when you log in."""
+        if not on:
+            try:
+                os.remove(STARTUP_FILE)
+            except FileNotFoundError:
+                pass
+            return True
+        try:
+            os.makedirs(os.path.dirname(STARTUP_FILE), exist_ok=True)
+            with open(STARTUP_FILE, "wb") as f:
+                plistlib.dump({"Label": "org.safalab.eyegor", "ProgramArguments": _launch_command(),
+                               "RunAtLoad": True, "ProcessType": "Interactive"}, f)
+            return True
+        except Exception:
+            return False
+
+    def already_running():
+        global _lock
+        os.makedirs(DATA_DIR, exist_ok=True)
+        _lock = open(os.path.join(DATA_DIR, "eyegor.lock"), "w")
+        try:
+            fcntl.flock(_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return False
+        except OSError:
+            return True
+
+else:
+    sys.exit("Eyegor runs on Windows and macOS.")
+
+
+def startup_enabled():
+    return os.path.exists(STARTUP_FILE)
+
+
+os.makedirs(DATA_DIR, exist_ok=True)
+DATA_FILE = os.path.join(DATA_DIR, "eyegor_data.json")
+
+# Research facts live in a JSON file that the daily refresh task adds to.
+# New facts arrive as "pending" and are only shown after you approve them.
+FACTS_DIR = os.path.join(documents_dir(), "Eyegor")
+FACTS_FILE = os.path.join(FACTS_DIR, "eyegor_facts.json")
+DEFAULTS = {
+    "water_min": 30,   # active minutes between water reminders
+    "walk_min": 50,    # continuous working minutes before a walk reminder
+    "break_min": 5,    # this many idle minutes counts as a real break
+    "chatter": "normal",   # quiet | normal | chatty
+    "research": True,      # share research findings
+    "intense_boost": True, # walk reminder comes sooner when working intensely
+    "eye_breaks": False,   # 20-20-20 look-away nudges
+    "roam": False,         # True = wander the whole desktop, False = stay on the taskbar
+    "pinned": False,       # double-click: stay put
+    "settings_v": 2,
+    "day": "",
+    "water_today": 0,
+    "walks_today": 0,
+}
+
+# ---------------------------------------------------------------- look
+W, H = 360, 320
+GROUND = H - 6
+KEY = "#ff00fe"              # transparent colour
+FRAME_MS = 33
+BALL = "#fdfdff"
+BALL_LINE = "#7d7f99"
+VEIN = "#f28ca0"
+IRIS = "#3fa7d6"
+IRIS_DARK = "#1f6f99"
+IRIS_LIGHT = "#8fd3f2"
+LID = "#f9cfd6"
+LEG = "#5a5a6e"
+SHOE = "#ff6b6b"
+SHOE_DARK = "#b23b3b"
+BLUSH = "#ffb7c5"
+INK = "#2d2d2d"
+WATER = "#5bc0eb"
+FONT = (UI_FONT, 10)
+
+QUIPS = [
+    "I'm a very busy eyeball.",
+    "I've got my eye on you.",
+    "Don't forget to blink!",
+    "Eye see you working hard.",
+    "Look at something far away for a bit. Your eyes will thank you.",
+    "I'm all eyes.",
+    "*hums a tiny song*",
+    "Is it snack o'clock?",
+    "I believe in you!",
+    "Psst... how's your posture?",
+    "Blink! Your eyes like breaks too.",
+    "Bloop.",
+    "I am guarding your taskbar.",
+    "Nice work today!",
+    "Do you think clouds are soft?",
+    "My legs are tiny but mighty.",
+    "Wiggle wiggle.",
+]
+# Seed facts. Each was checked against its PubMed record (title, authors, year, DOI)
+# on 2026-12-26. The wording summarises the abstract; the papers were not read in full.
+SEED_FACTS = [
+    # ---- vision
+    {"topic": "eyes", "text": "Blink rate dropped about 5-fold while people used a screen.",
+     "cite": "Patel et al., Optom Vis Sci 1991", "doi": "10.1097/00006324-199111000-00010"},
+    {"topic": "eyes", "text": "Two weeks of 20-20-20 break reminders reduced digital eye strain and dry eye symptoms.",
+     "cite": "Talens-Estarelles et al., Cont Lens Anterior Eye 2023", "doi": "10.1016/j.clae.2022.101744"},
+    {"topic": "eyes", "text": "Digital eye strain may affect 50% or more of computer users. Regular screen breaks are one way to manage it.",
+     "cite": "Sheppard & Wolffsohn, BMJ Open Ophthalmol 2018", "doi": "10.1136/bmjophth-2018-000146"},
+    {"topic": "eyes", "text": "An extra 40 min outdoors each school day lowered new myopia in 6-year-olds over 3 years (30% vs 40%).",
+     "cite": "He et al., JAMA 2015", "doi": "10.1001/jama.2015.10803"},
+    # ---- water
+    {"topic": "water", "text": "Mild dehydration (~1.6% of body mass) increased errors on a visual vigilance task in young men.",
+     "cite": "Ganio et al., Br J Nutr 2011", "doi": "10.1017/S0007114511002005"},
+    {"topic": "water", "text": "In young women, ~1.4% dehydration lowered mood and concentration and brought on headaches.",
+     "cite": "Armstrong et al., J Nutr 2012", "doi": "10.3945/jn.111.142000"},
+    # ---- walking and breaks
+    {"topic": "walk", "text": "2-min walks every 20 min lowered blood sugar and insulin after a meal, compared with sitting still.",
+     "cite": "Dunstan et al., Diabetes Care 2012", "doi": "10.2337/dc11-1931"},
+    {"topic": "walk", "text": "Walking boosted creative idea generation, and the boost lingered after sitting back down.",
+     "cite": "Oppezzo & Schwartz, J Exp Psychol LMC 2014", "doi": "10.1037/a0036577"},
+    {"topic": "walk", "text": "A meta-analysis found micro-breaks boost vigor and reduce fatigue (small effects).",
+     "cite": "Albulescu et al., PLoS One 2022", "doi": "10.1371/journal.pone.0272460"},
+]
+for _f in SEED_FACTS:
+    _f.update(status="approved", source="built-in", added="2026-12-26",
+              checked="PubMed record matched (title, authors, year, DOI) on 2026-12-26")
+TOPIC_NAMES = {"eyes": "Eyes and screens", "water": "Water", "walk": "Walking and breaks"}
+
+
+def read_facts_file():
+    try:
+        with open(FACTS_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict) and isinstance(data.get("facts"), list):
+            return data
+    except Exception:
+        pass
+    return {"version": 1, "last_refresh": None, "facts": []}
+
+
+def write_facts_file(data):
+    os.makedirs(FACTS_DIR, exist_ok=True)
+    tmp = FACTS_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+    os.replace(tmp, FACTS_FILE)
+
+
+def ensure_facts_file():
+    data = read_facts_file()
+    have = {f.get("doi", "").lower() for f in data["facts"]}
+    missing = [dict(f) for f in SEED_FACTS if f["doi"].lower() not in have]
+    if missing or not os.path.exists(FACTS_FILE):
+        data["facts"] = missing + data["facts"]
+        try:
+            write_facts_file(data)
+        except Exception:
+            pass
+    return data
+
+
+CHATTER_GAP = {"quiet": None, "normal": (180, 420), "chatty": (60, 150)}
+
+BOOPS = ["Boop!", "Hehe!", "That tickles!", "Hi hi!", "Eyegor!", "<3", "Again! Again!"]
+THROWN = ["Wheee!", "Weeeee!", "I can fly!", "Aaaah!"]
+WATER_MSGS = [
+    "Sip sip! Time for some water.",
+    "Hydration check! Grab a glass of water.",
+    "Brains love water. Go get some!",
+    "Glug glug o'clock!",
+]
+WALK_MSGS = [
+    "You've been at it for {m} min. Stretch those legs!",
+    "{m} minutes straight! Walk time, even 5 minutes helps.",
+    "Up you get! Let's take a little walk ({m} min of work).",
+]
+BEG_MSGS = ["Pleeease?", "I'll keep following you...", "Pretty please?", "Don't make me do the eyes..."]
+
+
+class Eyegor:
+    def __init__(self):
+        self.root = tk.Tk()
+        r = self.root
+        r.title("Eyegor")
+        r.overrideredirect(True)
+        r.attributes("-topmost", True)
+        if IS_MAC:
+            bg = "systemTransparent"
+            r.attributes("-transparent", True)
+        else:
+            bg = KEY
+            r.attributes("-transparentcolor", KEY)
+        r.config(bg=bg)
+        self.c = tk.Canvas(r, width=W, height=H, bg=bg, highlightthickness=0, bd=0)
+        self.c.pack()
+
+        self.load()
+        self.left, self.top, self.right, self.bottom = work_area(self.root)
+
+        # body physics (x = centre, y = feet, screen coords)
+        self.x = random.uniform(self.left + W / 2, self.right - W / 2)
+        self.gy = self.bottom if not self.s["roam"] else random.uniform(self.top + 200, self.bottom)
+        self.z = self.gy - self.top - 40          # drop in from the top of the screen
+        self.vx, self.vg, self.vz = 0.0, 0.0, 0.0
+        self.target = None
+        self.pcx, self.pgy = W / 2, GROUND
+        self.about_win = None
+        self.airborne = True
+        self.facing = 1
+        self.squash = 1.0
+        self._click_job = None
+        self._dbl = False
+        self.dragging = False
+        self.press = None
+
+        # animation / behaviour
+        self.t = 0
+        self.action, self.at, self.adur = "idle", 0, 60
+        self.blink_at = 90
+        self.bubble, self.bubble_until = "", 0
+        self.next_quip = time.time() + random.uniform(120, 300)
+        self.last_fact = None
+        self.facts_data = ensure_facts_file()
+        self.facts_mtime = self.file_mtime()
+        self.review_win = None
+        self.told_pending = 0
+        self.next_reload = 0
+        self.eye_elapsed = 0
+        self._menu_vars = []
+
+        # activity tracking
+        self.streak = 0          # seconds of continuous work
+        self.water_elapsed = 0   # active seconds since last water
+        self.on_break = False
+        self.asleep = False
+        self.samples = deque(maxlen=5 * 60 * 4)   # 5 min of 4 Hz input samples
+        self.prev_tick = last_input_tick()
+        self.reminder = None     # None | "water" | "walk"
+        self.rem_since = 0
+        self.snooze_until = 0
+
+        c = self.c
+        c.bind("<ButtonPress-1>", self.on_press)
+        c.bind("<B1-Motion>", self.on_motion)
+        c.bind("<ButtonRelease-1>", self.on_release)
+        c.bind("<Double-Button-1>", self.on_double)
+        c.bind("<Button-3>", self.on_menu)
+        if IS_MAC:
+            c.bind("<Button-2>", self.on_menu)
+            c.bind("<Control-Button-1>", self.on_menu)
+
+        self.say("Hi! I'm Eyegor. I'll keep an eye on you!", 5)
+        self.frame()
+        self.sample_input()
+        self.activity_tick()
+        self.keep_on_top()
+
+    # ------------------------------------------------------------ persistence
+    def load(self):
+        self.s = dict(DEFAULTS)
+        try:
+            with open(DATA_FILE, "r", encoding="utf-8") as f:
+                saved = json.load(f)
+            self.s.update(saved)
+            if self.s.pop("quiet", False):
+                self.s["chatter"] = "quiet"
+            if saved.get("settings_v", 1) < 2:       # 1.4: taskbar-only is the calmer default
+                self.s.update(roam=False, settings_v=2)
+        except Exception:
+            pass
+        self.roll_day()
+
+    def save(self):
+        try:
+            with open(DATA_FILE, "w", encoding="utf-8") as f:
+                json.dump(self.s, f, indent=2)
+        except Exception:
+            pass
+
+    def roll_day(self):
+        today = date.today().isoformat()
+        if self.s.get("day") != today:
+            self.s.update(day=today, water_today=0, walks_today=0)
+            self.save()
+
+    # ------------------------------------------------------------ speech
+    def say(self, text, secs=4.0):
+        self.bubble = text
+        self.bubble_until = time.time() + secs
+
+    # ------------------------------------------------------------ activity
+    def sample_input(self):
+        if IS_WIN:
+            tick = last_input_tick()
+            self.samples.append(1 if tick != self.prev_tick else 0)
+            self.prev_tick = tick
+        else:
+            self.samples.append(1 if idle_seconds() < 0.3 else 0)
+        self.root.after(250, self.sample_input)
+
+    @property
+    def intensity(self):
+        if len(self.samples) < 240:      # need ~1 min of data
+            return 0.0
+        return sum(self.samples) / len(self.samples)
+
+    @property
+    def intense(self):
+        return self.intensity > 0.45
+
+    def activity_tick(self):
+        self.roll_day()
+        idle = idle_seconds()
+        now = time.time()
+        brk = self.s["break_min"] * 60
+
+        if idle >= brk:
+            if self.streak > 0 or self.reminder == "walk":
+                self.on_break = True
+            self.streak = 0
+            if self.reminder == "walk":
+                self.reminder = None
+        else:
+            if self.on_break:
+                self.on_break = False
+                self.reminder = None if self.reminder == "walk" else self.reminder
+                self.say("Welcome back! Good break!", 5)
+                self.start("celebrate", 90)
+            self.streak += 1
+            self.water_elapsed += 1
+
+        # sleep while you're away for a bit
+        if idle > 120 and not self.reminder:
+            if not self.asleep:
+                self.asleep = True
+                self.start("sleep", 10**9)
+        elif self.asleep:
+            self.asleep = False
+            if not self.on_break:
+                self.say("!! Oh, you're back!", 3)
+            self.start("wake", 30)
+
+        # reminders
+        if self.reminder is None and now >= self.snooze_until and idle < brk:
+            boost = 0.75 if (self.intense and self.s["intense_boost"]) else 1.0
+            walk_limit = self.s["walk_min"] * 60 * boost
+            if self.streak >= walk_limit:
+                self.remind("walk")
+            elif self.water_elapsed >= self.s["water_min"] * 60:
+                self.remind("water")
+        elif self.reminder:
+            waited = now - self.rem_since
+            if waited > 6 * 60:
+                self.reminder = None
+                self.snooze_until = now + 10 * 60
+                self.say("Okay... I'll ask again in 10 minutes.", 5)
+                self.start("sad", 90)
+            elif waited > 90 and int(waited) % 20 == 0:
+                self.say(random.choice(BEG_MSGS) + "\n(click me when done)", 30)
+
+        if now >= self.next_reload:
+            self.next_reload = now + 60
+            self.reload_facts()
+            n = len(self.pending())
+            if n > self.told_pending and not self.reminder and not self.asleep:
+                self.say(f"I found {n} new research finding{'s' if n > 1 else ''}!\n"
+                         "Right-click > Tell me some research > Review new research", 8)
+            self.told_pending = n
+
+        # 20-20-20 nudge (optional)
+        if idle < brk:
+            self.eye_elapsed += 1
+        if (self.s["eye_breaks"] and self.eye_elapsed >= 20 * 60 and not self.reminder
+                and not self.asleep):
+            self.eye_elapsed = 0
+            self.say("20-20-20! Look at something about 20 feet away for 20 seconds.", 20)
+            self.start("look", 90)
+
+        # random chatter
+        gap = CHATTER_GAP.get(self.s["chatter"])
+        if (gap and not self.reminder and not self.asleep
+                and now > self.next_quip and now > self.bubble_until):
+            r = random.random()
+            if self.intense and r < 0.3:
+                self.say("Whoa, you're working so hard! Remember to breathe.", 5)
+            elif self.s["research"] and r < 0.6:
+                self.tell_fact()
+            else:
+                self.say(random.choice(QUIPS), 4)
+            self.next_quip = now + random.uniform(*gap)
+
+        self.root.after(1000, self.activity_tick)
+
+    @property
+    def y(self):                      # feet position on screen
+        return self.gy - self.z
+
+    def fact_text(self, f):
+        return f"{f['text']}\n({f['cite']})"
+
+    def file_mtime(self):
+        try:
+            return os.path.getmtime(FACTS_FILE)
+        except OSError:
+            return 0
+
+    def reload_facts(self):
+        m = self.file_mtime()
+        if m != self.facts_mtime:
+            self.facts_mtime = m
+            self.facts_data = ensure_facts_file()
+
+    def approved(self, topic=None):
+        ok = [f for f in self.facts_data["facts"] if f.get("status") == "approved"
+              and f.get("text") and f.get("cite") and f.get("doi")]
+        pool = [f for f in ok if topic is None or f.get("topic") == topic]
+        return pool or ok or SEED_FACTS
+
+    def pending(self):
+        return [f for f in self.facts_data["facts"] if f.get("status") == "pending"]
+
+    def set_fact_status(self, doi, status):
+        data = read_facts_file()
+        for f in data["facts"]:
+            if f.get("doi", "").lower() == doi.lower():
+                f["status"] = status
+                f["reviewed"] = date.today().isoformat()
+        write_facts_file(data)
+        self.facts_data, self.facts_mtime = data, self.file_mtime()
+
+    def tell_fact(self, topic=None):
+        pool = self.approved(topic)
+        f = random.choice([x for x in pool if x is not self.last_fact] or pool)
+        self.last_fact = f
+        self.say("Research says: " + self.fact_text(f), 12)
+
+    def open_source(self):
+        if self.last_fact:
+            import webbrowser
+            webbrowser.open("https://doi.org/" + self.last_fact["doi"])
+
+    def remind(self, kind):
+        self.reminder = kind
+        self.rem_since = time.time()
+        if kind == "water":
+            msg = random.choice(WATER_MSGS)
+        else:
+            msg = random.choice(WALK_MSGS).format(m=self.streak // 60)
+            if self.intense:
+                msg += "\nYou've been going extra hard!"
+        if self.s["research"]:
+            f = random.choice(self.approved(kind))
+            self.last_fact = f
+            msg += "\n" + self.fact_text(f)
+        self.say(msg + "\n(click me when done)", 90)
+        self.start("alert", 10**9)
+        self.vz, self.airborne = 9, True
+
+    def ack(self, kind):
+        if kind == "water":
+            self.water_elapsed = 0
+            self.s["water_today"] += 1
+            n = self.s["water_today"]
+            self.say(f"Yay! Glass #{n} today!", 4)
+        else:
+            self.streak = 0
+            self.water_elapsed = 0 if self.reminder == "walk" else self.water_elapsed
+            self.s["walks_today"] += 1
+            self.say("Go go go! I'll guard your desk.", 4)
+        if self.reminder == kind:
+            self.reminder = None
+        self.save()
+        self.start("celebrate", 90)
+
+    def snooze(self, minutes):
+        self.reminder = None
+        self.snooze_until = time.time() + minutes * 60
+        self.say(f"Fine... {minutes} more minutes.", 3)
+        self.start("sad", 60)
+
+    # ------------------------------------------------------------ input
+    def on_press(self, e):
+        self.press = (e.x_root, e.y_root, e.x_root - self.x, e.y_root - self.y)
+        self.last_drag = (e.x_root, e.y_root)
+        self.drag_v = (0, 0)
+
+    def on_motion(self, e):
+        if not self.press:
+            return
+        px, py, ox, oy = self.press
+        if not self.dragging and math.hypot(e.x_root - px, e.y_root - py) > 4:
+            self.dragging = True
+            self.say("Hey! Put me down!", 2)
+        if self.dragging:
+            lx, ly = self.last_drag
+            self.drag_v = (e.x_root - lx, e.y_root - ly)
+            self.last_drag = (e.x_root, e.y_root)
+            self.x = e.x_root - ox
+            self.gy = min(e.y_root - oy, self.bottom)
+            self.z = 0
+
+    def on_release(self, e):
+        if self.dragging:
+            self.dragging = False
+            self.airborne = True
+            self.vx = max(-18, min(18, self.drag_v[0]))
+            up = max(0, -self.drag_v[1])
+            if self.s["roam"]:
+                # land where dropped, with a little hop if thrown upward
+                self.vz = min(14, 3 + up * 0.6)
+                self.vg = max(-8, min(8, self.drag_v[1] * 0.4))
+            else:
+                # fall back down to the taskbar
+                self.z, self.gy = self.bottom - self.gy, self.bottom
+                self.vz, self.vg = min(14, up * 0.6), 0
+            self.say(random.choice(THROWN), 2)
+        elif self._dbl:                 # second release of a double-click
+            self._dbl = False
+        else:                           # wait a moment in case a second click follows
+            self._click_job = self.root.after(260, self.on_click)
+        self.press = None
+
+    def on_double(self, e):
+        if self._click_job:
+            self.root.after_cancel(self._click_job)
+            self._click_job = None
+        self._dbl = True
+        self.set_pinned(True)
+
+    def set_pinned(self, on):
+        self.s["pinned"] = on
+        self.save()
+        self.target = None
+        if on:
+            self.say("Okay, I'll stay right here!\n(click me once to set me free)", 4)
+            self.start("idle", 200)
+        else:
+            self.say("Free to wander!", 2)
+            self.start("boop", 40)
+
+    def on_click(self):
+        self._click_job = None
+        if self.reminder:
+            self.ack(self.reminder)
+            return
+        if self.s["pinned"]:
+            self.set_pinned(False)
+            return
+        if self.asleep:
+            self.say("Mmh... five more minutes...", 3)
+            return
+        self.say(random.choice(BOOPS), 2)
+        self.start("boop", 40)
+        if not self.airborne:
+            self.vz, self.airborne = 7, True
+
+    def var(self, cls, value):
+        v = cls(value=value)
+        self._menu_vars.append(v)      # keep tk variables alive while the menu is open
+        return v
+
+    def on_menu(self, e):
+        self._menu_vars = []
+        m = tk.Menu(self.root, tearoff=0)
+        m.add_command(label=f"Working streak: {self.streak // 60} min", state="disabled")
+        m.add_command(label=f"Water today: {self.s['water_today']}    Walks today: {self.s['walks_today']}",
+                      state="disabled")
+        level = "intense!" if self.intense else "normal"
+        m.add_command(label=f"Work intensity: {level} ({self.intensity:.0%})", state="disabled")
+        m.add_separator()
+        m.add_command(label="I drank water", command=lambda: self.ack("water"))
+        m.add_command(label="I took a walk", command=lambda: self.ack("walk"))
+
+        snooze = tk.Menu(m, tearoff=0)
+        for mins, label in ((15, "15 minutes"), (30, "30 minutes"), (60, "1 hour"), (120, "2 hours")):
+            snooze.add_command(label=label, command=lambda v=mins: self.snooze(v))
+        m.add_cascade(label="Snooze reminders", menu=snooze)
+        m.add_separator()
+
+        sci = tk.Menu(m, tearoff=0)
+        for topic, label in (("eyes", "About eyes and screens"), ("water", "About water"),
+                             ("walk", "About walking and breaks"), (None, "Surprise me")):
+            sci.add_command(label=label, command=lambda t=topic: self.tell_fact(t))
+        sci.add_separator()
+        n = len(self.pending())
+        sci.add_command(label=f"Review new research ({n} waiting)" if n else "Review new research (none waiting)",
+                        command=self.open_review)
+        sci.add_command(label="See all research (About page)", command=self.open_about)
+        src = f"Open source: {self.last_fact['cite']}" if self.last_fact else "Open source of the last fact"
+        sci.add_command(label=src, command=self.open_source,
+                        state="normal" if self.last_fact else "disabled")
+        m.add_cascade(label="Tell me some research", menu=sci)
+        pv = self.var(tk.BooleanVar, self.s["pinned"])
+        m.add_checkbutton(label="Stay put (double-click me)", variable=pv,
+                          command=lambda: self.set_pinned(pv.get()))
+        m.add_command(label="Do something silly!", command=self.do_silly)
+        m.add_separator()
+        m.add_cascade(label="Settings", menu=self.settings_menu(m))
+        m.add_command(label=f"About Eyegor (by {MAKER})...", command=self.open_about)
+        m.add_command(label="Bye Eyegor (quit)", command=self.quit)
+        m.tk_popup(e.x_root, e.y_root)
+
+    def settings_menu(self, parent):
+        st = tk.Menu(parent, tearoff=0)
+
+        def radio_menu(title, key, choices, fmt):
+            sub = tk.Menu(st, tearoff=0)
+            v = self.var(tk.IntVar, self.s[key])
+            for c in choices:
+                sub.add_radiobutton(label=fmt(c), value=c, variable=v,
+                                    command=lambda c=c: self.set(key, c, f"{title}: {fmt(c)}"))
+            st.add_cascade(label=f"{title}   ({fmt(self.s[key])})", menu=sub)
+
+        radio_menu("Water reminder", "water_min", [15, 20, 30, 45, 60, 90],
+                   lambda c: f"every {c} min")
+        radio_menu("Walk reminder", "walk_min", [25, 30, 45, 50, 60, 90],
+                   lambda c: f"after {c} min of work")
+        radio_menu("A break counts after", "break_min", [2, 3, 5, 10, 15],
+                   lambda c: f"{c} min away")
+        where = tk.Menu(st, tearoff=0)
+        rv = self.var(tk.BooleanVar, self.s["roam"])
+        where.add_radiobutton(label="Anywhere on the desktop", value=True, variable=rv,
+                              command=lambda: self.set("roam", True, "Adventure time!"))
+        where.add_radiobutton(label="Only on the taskbar", value=False, variable=rv,
+                              command=lambda: self.set("roam", False, "Heading home to the taskbar."))
+        st.add_cascade(label="Where I walk   (" + ("anywhere" if self.s["roam"] else "taskbar") + ")",
+                       menu=where)
+        st.add_separator()
+
+        talk = tk.Menu(st, tearoff=0)
+        tv = self.var(tk.StringVar, self.s["chatter"])
+        for val, label in (("quiet", "Quiet (reminders only)"), ("normal", "Normal"),
+                           ("chatty", "Chatty")):
+            talk.add_radiobutton(label=label, value=val, variable=tv,
+                                 command=lambda v=val, l=label: self.set("chatter", v, f"Talking: {l}"))
+        st.add_cascade(label=f"How much I talk   ({self.s['chatter'].title()})", menu=talk)
+
+        for key, label, msg_on, msg_off in (
+                ("research", "Share research findings", "I'll share research findings!",
+                 "Okay, no more research."),
+                ("eye_breaks", "20-20-20 eye-break nudges (every 20 min)", "I'll remind you to look far away.",
+                 "No more eye-break nudges."),
+                ("intense_boost", "Remind me sooner when I work intensely", "I'll watch for intense work.",
+                 "Same timing no matter what.")):
+            v = self.var(tk.BooleanVar, self.s[key])
+            st.add_checkbutton(label=label, variable=v,
+                               command=lambda k=key, v=v, a=msg_on, b=msg_off:
+                               self.set(k, v.get(), a if v.get() else b))
+        sv = self.var(tk.BooleanVar, startup_enabled())
+        st.add_checkbutton(label="Start Eyegor " + ("with Windows" if IS_WIN else "at login"), variable=sv,
+                           command=lambda: self.toggle_startup(sv.get()))
+        st.add_separator()
+        st.add_command(label="Reset today's water and walk counts", command=self.reset_today)
+        return st
+
+    # ------------------------------------------------------------ windows
+    def _window(self, attr, title, size):
+        win = getattr(self, attr)
+        if win is not None and win.winfo_exists():
+            win.destroy()
+        win = tk.Toplevel(self.root)
+        win.title(title)
+        win.geometry(size)
+        win.configure(bg="white")
+        win.attributes("-topmost", True)
+        setattr(self, attr, win)
+        return win
+
+    def _text(self, win):
+        frame = tk.Frame(win, bg="white")
+        frame.pack(fill="both", expand=True)
+        sb = tk.Scrollbar(frame)
+        sb.pack(side="right", fill="y")
+        t = tk.Text(frame, wrap="word", bd=0, padx=22, pady=10, bg="white", fg="#333",
+                    font=(UI_FONT, 10), yscrollcommand=sb.set, cursor="arrow", spacing1=2, spacing3=2)
+        t.pack(side="left", fill="both", expand=True)
+        sb.config(command=t.yview)
+        t.tag_config("h1", font=(UI_FONT, 20, "bold"), foreground=IRIS_DARK)
+        t.tag_config("tag", font=(UI_FONT, 11, "italic"), foreground="#777")
+        t.tag_config("h2", font=(UI_FONT, 13, "bold"), foreground=IRIS_DARK, spacing1=14, spacing3=4)
+        t.tag_config("h3", font=(UI_FONT, 10, "bold"), foreground="#444", spacing1=8)
+        t.tag_config("small", font=(UI_FONT, 9), foreground="#777")
+        t.tag_config("cite", font=(UI_FONT, 9), foreground="#555")
+        t.tag_config("bullet", lmargin1=8, lmargin2=22)
+        t.tag_config("link", foreground="#1f6fd6", underline=True)
+        t.tag_bind("link", "<Enter>", lambda e: t.config(cursor="hand2"))
+        t.tag_bind("link", "<Leave>", lambda e: t.config(cursor="arrow"))
+        self._links = 0
+        return t
+
+    def _link(self, t, label, url):
+        import webbrowser
+        self._links += 1
+        tag = f"link{self._links}"
+        t.insert("end", label, ("link", tag))
+        t.tag_bind(tag, "<Button-1>", lambda e, u=url: webbrowser.open(u))
+
+    def _header(self, win, subtitle):
+        hc = tk.Canvas(win, width=520, height=106, bg="#eef7fc", highlightthickness=0)
+        hc.pack(fill="x")
+        cx, cy = 60, 46
+        hc.create_oval(cx - 32, cy - 32, cx + 32, cy + 32, fill=BALL, outline=BALL_LINE, width=3)
+        hc.create_oval(cx - 7, cy - 15, cx + 23, cy + 15, fill=IRIS, outline=IRIS_DARK, width=2)
+        hc.create_oval(cx + 1, cy - 7, cx + 15, cy + 7, fill=INK, outline="")
+        hc.create_oval(cx - 2, cy - 12, cx + 5, cy - 5, fill="white", outline="")
+        for k in (-1, 1):
+            hc.create_line(cx + k * 9, cy + 32, cx + k * 11, cy + 44, fill=LEG, width=3)
+            hc.create_oval(cx + k * 11 - 6, cy + 41, cx + k * 11 + 8, cy + 48, fill=SHOE, outline=SHOE_DARK)
+        hc.create_text(112, 32, text="Eyegor", anchor="w", font=(UI_FONT, 22, "bold"), fill=IRIS_DARK)
+        hc.create_text(114, 64, text=subtitle, anchor="w", font=(UI_FONT, 10, "italic"), fill="#666")
+        hc.create_text(114, 88, text="Made by " + MAKER, anchor="w", font=(UI_FONT, 9, "bold"), fill="#3a7ca5")
+        try:
+            if not getattr(self, "_logo", None):
+                self._logo = tk.PhotoImage(file=resource("assets", "safa-lab-logo-small.png"))
+            hc.bind("<Configure>", lambda e: hc.coords("logo", e.width - 12, 52))
+            hc.create_image(588, 52, image=self._logo, anchor="e", tags="logo")
+        except Exception:
+            pass
+
+    def open_about(self):
+        self.reload_facts()
+        win = self._window("about_win", "About Eyegor", "600x720")
+        self._header(win, f"Your walking-eyeball break buddy  -  v{VERSION}")
+        t = self._text(win)
+        s = self.s
+        B = lambda txt: t.insert("end", "\u2022  " + txt + "\n", "bullet")
+
+        t.insert("end", "What Eyegor does\n", "h2")
+        B(f"Reminds you to drink water every {s['water_min']} minutes of active work.")
+        B(f"Reminds you to get up and walk after {s['walk_min']} minutes of non-stop work.")
+        B("Notices intense work (almost constant typing or clicking for 5 minutes) and, if you allow it, "
+          "asks for a walk sooner (after 75% of the usual time).")
+        B(f"Counts {s['break_min']} minutes away from the computer as a real break and welcomes you back.")
+        B("Optional 20-20-20 nudges: every 20 minutes, look at something about 20 feet away for 20 seconds.")
+        B("Shares short research findings about eyes, water and breaks, with the source.")
+        B("Strolls along your taskbar, rests a lot, has the odd silly moment and naps when you're away.")
+
+        t.insert("end", "How to play with Eyegor\n", "h2")
+        B("Click: boop! When Eyegor is reminding you, a click means \"done\".")
+        B("Double-click: Eyegor stays put (red pin) but still reminds you. Click once to set it free.")
+        B("Drag: pick Eyegor up and throw it. It lands where you drop it (or falls to the taskbar "
+          "in taskbar-only mode).")
+        B("Right-click: today's stats, snooze, research, settings and this page.")
+        B("Ignore a reminder and after 90 seconds Eyegor follows your cursor with puppy eyes. "
+          "After 6 minutes it gives up and asks again 10 minutes later.")
+
+        t.insert("end", "Your settings right now\n", "h2")
+        B(f"Water reminder: every {s['water_min']} min   |   Walk reminder: after {s['walk_min']} min")
+        B(f"A break counts after: {s['break_min']} min away   |   Talking: {s['chatter']}")
+        B("Where I walk: " + ("anywhere on the desktop" if s["roam"] else "only on the taskbar"))
+        B("Research findings: " + ("on" if s["research"] else "off") + "   |   20-20-20 nudges: "
+          + ("on" if s["eye_breaks"] else "off") + "   |   Start with Windows: "
+          + ("on" if startup_enabled() else "off"))
+        B(f"Today: {s['water_today']} glasses of water, {s['walks_today']} walks.")
+
+        t.insert("end", "Privacy\n", "h2")
+        B("Eyegor only asks the operating system when the keyboard or mouse was last used. "
+          "It never sees what you type, which apps you use, or anything on screen.")
+        B("Nothing is sent anywhere. The only time Eyegor goes online is when you click a source link, "
+          "which opens in your browser.")
+        B(f"Settings and counts: {DATA_FILE}")
+        B(f"Research facts: {FACTS_FILE}")
+
+        facts = self.approved()
+        t.insert("end", f"The research behind Eyegor ({len(facts)} findings)\n", "h2")
+        t.insert("end", "Each reference was checked against its PubMed record (title, authors, year and DOI). "
+                 "The findings summarise each paper's abstract; the full papers were not read. "
+                 "New findings from the daily refresh only appear here after you approve them.\n", "small")
+        for topic, name in TOPIC_NAMES.items():
+            group = [f for f in facts if f.get("topic") == topic]
+            if not group:
+                continue
+            t.insert("end", name + "\n", "h3")
+            for f in group:
+                t.insert("end", "\u2022  " + f["text"] + "\n", "bullet")
+                t.insert("end", "     " + f["cite"] + "  ", ("cite", "bullet"))
+                self._link(t, "doi:" + f["doi"], "https://doi.org/" + f["doi"])
+                t.insert("end", "\n")
+        n = len(self.pending())
+        last = self.facts_data.get("last_refresh") or "not yet"
+        t.insert("end", f"\nLast research refresh: {last}.  Waiting for your review: {n}.\n", "small")
+        if n:
+            t.insert("end", "Review new research now", ("link", "reviewlink"))
+            t.tag_bind("reviewlink", "<Button-1>", lambda e: self.open_review())
+            t.insert("end", "\n")
+
+        t.insert("end", "Good to know\n", "h2")
+        B("Eyegor is a friendly nudge, not medical advice. If your eyes or body hurt, see a professional.")
+        B("Only one Eyegor runs at a time. To stop it starting at login, untick "
+          "Settings > Start Eyegor " + ("with Windows." if IS_WIN else "at login."))
+        t.insert("end", "Credits\n", "h2")
+        t.insert("end", f"Made by {MAKER}. ", "small")
+        t.insert("end", "Designed and coded with help from Claude (Anthropic's AI assistant). "
+                 "Research summaries were drafted by Claude and checked against PubMed.\n", "small")
+        t.config(state="disabled")
+
+    def open_review(self):
+        self.reload_facts()
+        win = self._window("review_win", "Review new research", "620x640")
+        self._header(win, "You decide which new findings Eyegor shares")
+        t = self._text(win)
+        todo = self.pending()
+        if not todo:
+            t.insert("end", "Nothing waiting for review.\n", "h2")
+            t.insert("end", "The daily refresh adds new findings here. "
+                     "Eyegor only shares a finding after you approve it.\n", "small")
+            t.config(state="disabled")
+            return
+        t.insert("end", "Before approving, open the source and check that the summary matches the paper. "
+                 "Approved findings join Eyegor's chatter; rejected ones are never shown.\n", "small")
+        for f in todo:
+            t.insert("end", TOPIC_NAMES.get(f.get("topic"), "Other") + "\n", "h3")
+            t.insert("end", f.get("text", "") + "\n")
+            t.insert("end", f.get("cite", "") + "  ", "cite")
+            self._link(t, "doi:" + f.get("doi", ""), "https://doi.org/" + f.get("doi", ""))
+            t.insert("end", "\n")
+            if f.get("checked"):
+                t.insert("end", "Check: " + f["checked"] + "\n", "small")
+            row = tk.Frame(t, bg="white")
+            for label, status, col in (("Approve", "approved", "#2e9d5b"), ("Reject", "rejected", "#c0392b")):
+                tk.Button(row, text=label, fg="white", bg=col, activebackground=col, relief="flat",
+                          padx=12, font=(UI_FONT, 9, "bold"),
+                          command=lambda d=f["doi"], st=status: self.review(d, st)).pack(side="left", padx=(0, 8))
+            t.window_create("end", window=row)
+            t.insert("end", "\n")
+        t.config(state="disabled")
+
+    def review(self, doi, status):
+        self.set_fact_status(doi, status)
+        self.say("Added to my research!" if status == "approved" else "Okay, I'll forget that one.", 3)
+        self.told_pending = len(self.pending())
+        self.open_review()
+
+    def set(self, key, value, msg):
+        self.s[key] = value
+        self.save()
+        self.say(msg, 3)
+
+    def reset_today(self):
+        self.s.update(water_today=0, walks_today=0)
+        self.save()
+        self.say("Counts reset. Fresh start!", 3)
+
+    def toggle_startup(self, on):
+        ok = set_startup(on)
+        if on:
+            self.say("Yay! I'll be here every time you log in." if ok else "Hmm, I couldn't set that up.", 4)
+        else:
+            self.say("Okay, I won't start with Windows.", 3)
+
+    def quit(self):
+        self.save()
+        self.say("Bye bye!", 2)
+        self.root.after(700, self.root.destroy)
+
+    def keep_on_top(self):
+        self.root.attributes("-topmost", True)
+        self.root.lift()
+        self.left, self.top, self.right, self.bottom = work_area(self.root)
+        self.root.after(5000, self.keep_on_top)
+
+    # ------------------------------------------------------------ behaviour
+    def start(self, action, dur):
+        self.action, self.at, self.adur = action, 0, dur
+
+    def do_silly(self):
+        self.pick_next(silly_only=True)
+
+    def pick_next(self, silly_only=False):
+        pinned = self.s["pinned"]
+        if silly_only:
+            options = [("jump", 3), ("spin", 3), ("dance", 3), ("sneeze", 2), ("look", 2)]
+            if not pinned:
+                options += [("trip", 2), ("chase", 2), ("roll", 2)]
+        elif pinned:                    # staying put: rest and look around in place
+            options = [("idle", 80), ("look", 15), ("spin", 3), ("dance", 2)]
+        else:                           # calm: mostly resting, short strolls, rare antics
+            options = [("idle", 60), ("walk", 20), ("look", 10), ("jump", 3), ("spin", 2),
+                       ("dance", 2), ("sneeze", 2), ("trip", 1)]
+        names, weights = zip(*options)
+        a = random.choices(names, weights)[0]
+        dur = {"walk": 900, "idle": random.randint(150, 450),
+               "jump": 40, "spin": 36, "dance": 150, "trip": 110, "chase": 200,
+               "sneeze": 50, "look": 90, "roll": 90}[a]
+        self.start(a, dur)
+        if a == "walk":
+            self.target = None
+        elif a == "jump":
+            self.vz, self.airborne = 10, True
+            self.vx = 0 if pinned else self.facing * random.uniform(0, 2)
+        elif a == "dance":
+            self.say(random.choice(["Dance party!", "*boogie*", "Shake shake!"]), 3)
+        elif a == "look":
+            self.say(random.choice(["Hmm?", "What was that?", "?"]), 2)
+
+    def bounds(self):
+        top = self.top + 110 if self.s["roam"] else self.bottom
+        return self.left + 25, self.right - 25, top, self.bottom
+
+    def move_toward(self, tx, ty, speed):
+        """Walk toward (tx, ty) on the desktop. True when arrived."""
+        if not self.s["roam"]:
+            ty = self.bottom
+        dx, dy = tx - self.x, ty - self.gy
+        d = math.hypot(dx, dy)
+        if abs(dx) > 2:
+            self.facing = 1 if dx > 0 else -1
+        if d <= speed:
+            self.x, self.gy = tx, ty
+            return True
+        self.x += dx / d * speed
+        self.gy += dy / d * speed
+        return False
+
+    def random_spot(self):
+        """A short stroll from where Eyegor is now."""
+        x0, x1, y0, y1 = self.bounds()
+        dx = random.choice([-1, 1]) * random.uniform(60, 220)
+        dy = random.uniform(-120, 120) if self.s["roam"] else 0
+        return max(x0, min(x1, self.x + dx)), max(y0, min(y1, self.gy + dy))
+
+    def update_physics(self):
+        if self.dragging:
+            return
+        x0, x1, y0, y1 = self.bounds()
+        if self.airborne:
+            self.vz -= 0.8
+            self.z += self.vz
+            self.x += self.vx
+            self.gy += self.vg
+            if not x0 <= self.x <= x1:
+                self.x = max(x0, min(x1, self.x))
+                self.vx = -self.vx * 0.6
+            if not y0 <= self.gy <= y1:
+                self.gy = max(y0, min(y1, self.gy))
+                self.vg = -self.vg * 0.6
+            if self.z <= 0:
+                self.z = 0
+                if self.vz < -6:
+                    self.squash = max(0.55, 1 + self.vz / 30)
+                    self.vz = min(-self.vz * 0.35, 7)
+                    self.vx *= 0.7
+                    self.vg *= 0.7
+                else:
+                    self.vz = self.vx = self.vg = 0
+                    self.airborne = False
+                    if self.action == "jump":
+                        self.at = self.adur
+        self.squash += (1 - self.squash) * 0.18
+        # stay on screen if the taskbar, resolution or roam setting changed
+        self.x = max(x0, min(x1, self.x))
+        if self.gy > y1:
+            self.gy = y1
+        elif self.gy < y0 and not self.airborne:
+            if self.s["roam"]:
+                self.gy = y0
+            else:                       # taskbar mode: drop down to it
+                self.z, self.gy, self.vz, self.airborne = y0 - self.gy, y0, 0, True
+
+    def update_action(self):
+        self.at += 1
+        a = self.action
+        if self.dragging or self.airborne:
+            return
+        x0, x1, _, _ = self.bounds()
+        px, py = self.root.winfo_pointerxy()
+
+        if self.reminder:
+            waited = time.time() - self.rem_since
+            if waited > 90:
+                self.action = "beg"
+                if not self.s["pinned"] and math.hypot(px - self.x, py + 30 - self.gy) > 70:
+                    self.move_toward(px, py + 30, 3.2)
+            else:
+                self.action = "alert"
+                if self.at % 45 == 0:
+                    self.vz, self.airborne = 6, True
+            return
+
+        if a == "walk":
+            if self.target is None:
+                self.target = self.random_spot()
+            if self.move_toward(*self.target, 1.1):
+                self.target = None
+                self.at = self.adur
+        elif a == "chase":
+            if math.hypot(px - self.x, py + 30 - self.gy) > 35:
+                self.move_toward(px, py + 30, 3.5)
+            elif self.at < self.adur - 30:
+                self.say("Got you!", 2)
+                self.at = self.adur - 30
+        elif a == "trip":
+            if self.at < 30:
+                self.x += self.facing * 2.5
+            elif self.at == 30:
+                self.squash = 0.5
+                self.say("Oof!", 2)
+        elif a == "sneeze":
+            if self.at == 5:
+                self.say("Ah... ah...", 2)
+            if self.at == 35:
+                self.say("ACHOO!", 2)
+                self.vx = 0 if self.s["pinned"] else -self.facing * 5
+                self.vz, self.airborne = 6, True
+        elif a == "roll":
+            self.x += self.facing * 3
+            if self.x <= x0 or self.x >= x1:
+                self.facing *= -1
+        elif a == "sleep":
+            return
+
+        if self.at >= self.adur and a not in ("sleep",):
+            self.target = None
+            self.pick_next()
+
+    def place(self):
+        fx, fy = self.x, self.y
+        wx = int(max(self.left, min(self.right - W, fx - W / 2)))
+        wy = int(max(self.top, fy - GROUND))
+        self.pcx, self.pgy = fx - wx, fy - wy
+        self.root.geometry(f"{W}x{H}+{wx}+{wy}")
+
+    # ------------------------------------------------------------ drawing
+    def frame(self):
+        self.t += 1
+        try:
+            self.update_physics()
+            self.update_action()
+            self.place()
+            self.draw()
+        except tk.TclError:
+            return
+        self.root.after(FRAME_MS, self.frame)
+
+    def draw(self):
+        c = self.c
+        c.delete("all")
+        t, a, p = self.t, self.action, self.at
+        cx, gy = self.pcx, self.pgy
+        sx = sy = 1.0
+        bob = 0.0
+        tilt = 0.0
+        step = 0.0
+        eyes, mouth = "open", "smile"
+        sy *= 1 + 0.025 * math.sin(t * 0.12)          # breathing
+
+        if a in ("walk", "chase", "beg") and not self.airborne:
+            step = math.sin(t * (0.45 if a == "walk" else 0.8))
+            bob = abs(step) * 2.5
+        if a == "spin":
+            sx *= math.cos(p / self.adur * 4 * math.pi)
+            eyes = "happy"
+        elif a == "dance":
+            bob = abs(math.sin(t * 0.3)) * 8
+            tilt = math.sin(t * 0.15) * 8
+            eyes, mouth = "happy", "open"
+        elif a == "celebrate":
+            bob = abs(math.sin(t * 0.35)) * 10
+            eyes, mouth = "happy", "open"
+        elif a == "trip" and p >= 30:
+            sy *= 0.55
+            sx *= 1.3
+            eyes, mouth = "x", "o"
+            if p > 80:
+                sy, sx = 0.55 + (p - 80) / 30 * 0.45, 1.3 - (p - 80) / 30 * 0.3
+                eyes = "open"
+        elif a == "sneeze":
+            eyes = "squeeze" if p < 35 else "x"
+            mouth = "o"
+            sy *= 1 + (min(p, 35) / 35) * 0.1
+        elif a == "roll":
+            tilt = (p * 12) % 360 * self.facing
+            eyes = "x" if p % 40 < 20 else "happy"
+        elif a == "look":
+            eyes = "wide"
+            mouth = "o"
+        elif a == "sleep":
+            eyes, mouth = "sleep", "flat"
+            sy *= 0.9 + 0.04 * math.sin(t * 0.07)
+        elif a == "wake":
+            eyes, mouth = "wide", "o"
+        elif a == "boop":
+            eyes, mouth = "happy", "open"
+        elif a == "sad":
+            eyes, mouth = "sad", "flat"
+        elif a == "alert":
+            eyes, mouth = "wide", "open"
+        elif a == "beg":
+            eyes, mouth = "puppy", "flat"
+        if self.dragging:
+            eyes, mouth = "wide", "open"
+            step = math.sin(t * 1.2)
+        if self.blink_at <= t < self.blink_at + 4 and eyes in ("open", "wide", "puppy"):
+            eyes = "blink"
+        if t >= self.blink_at + 4:
+            self.blink_at = t + random.randint(60, 160)
+
+        sy *= self.squash
+        sx *= 2 - self.squash
+
+        self.draw_pet(cx, gy - bob, sx, sy, tilt, step, eyes, mouth)
+        self.draw_extras(cx, gy - bob, sy)
+        self.draw_bubble(cx, gy - bob - 56 * abs(sy) - 42, gy)
+
+    def rot(self, pts, ox, oy, deg):
+        if not deg:
+            return pts
+        r = math.radians(deg)
+        cs, sn = math.cos(r), math.sin(r)
+        out = []
+        for i in range(0, len(pts), 2):
+            x, y = pts[i] - ox, pts[i + 1] - oy
+            out += [ox + x * cs - y * sn, oy + x * sn + y * cs]
+        return out
+
+    def oval(self, x, y, rx, ry, ox, oy, deg, **kw):
+        if not deg:
+            return self.c.create_oval(x - rx, y - ry, x + rx, y + ry, **kw)
+        pts = []
+        for i in range(24):
+            th = i / 24 * 2 * math.pi
+            pts += [x + rx * math.cos(th), y + ry * math.sin(th)]
+        return self.c.create_polygon(self.rot(pts, ox, oy, deg), smooth=True, **kw)
+
+    def draw_pet(self, cx, gy, sx, sy, tilt, step, eyes, mouth):
+        c = self.c
+        f = self.facing
+        back = sx < 0
+        rx, ry = 28 * max(abs(sx), 0.08), 28 * sy
+        leg = 17
+        by = gy - leg - ry
+        rot = lambda pts: self.rot(pts, cx, by, tilt)
+
+        # legs with little sneakers
+        for side in (-1, 1):
+            lift = max(0, step * side) * 5
+            hip_x = cx + side * 9 * min(1, abs(sx) + 0.4)
+            foot_x = cx + side * 10 + step * side * 7
+            foot_y = gy - 4 - lift
+            knee_x = (hip_x + foot_x) / 2 + f * 4
+            knee_y = (by + ry * 0.85 + foot_y) / 2
+            pts = rot([hip_x, by + ry * 0.85, knee_x, knee_y, foot_x, foot_y])
+            c.create_line(*pts, fill=LEG, width=3, smooth=True, capstyle="round")
+            fx, fy = pts[4], pts[5]
+            self.oval(fx + f * 3, fy, 7.5, 4.5, 0, 0, 0, fill=SHOE, outline=SHOE_DARK, width=1.5)
+            c.create_line(fx + f * 3 - 6, fy + 3, fx + f * 3 + 6, fy + 3, fill="white", width=1.5)
+
+        # optic nerve peeking out the back while spinning
+        if back:
+            nx, ny = rot([cx, by])
+            c.create_line(nx, ny, nx + 4, ny + 10, fill=VEIN, width=6, capstyle="round")
+
+        # the eyeball
+        self.oval(cx, by, rx, ry, cx, by, tilt, fill=BALL, outline=BALL_LINE, width=2.5)
+        self.oval(cx - rx * 0.45, by - ry * 0.5, rx * 0.18, ry * 0.12, cx, by, tilt,
+                  fill="white", outline="")
+        # little veins on the far side
+        for ang, ln in ((150, 0.32), (180, 0.38), (208, 0.3)):
+            a = math.radians(ang if f > 0 else 180 - ang)
+            ex, ey = cx + rx * math.cos(a), by + ry * math.sin(a)
+            mx, my = cx + rx * (1 - ln / 2) * math.cos(a), by + ry * (1 - ln / 2) * math.sin(a) + 2
+            ix, iy = cx + rx * (1 - ln) * math.cos(a), by + ry * (1 - ln) * math.sin(a)
+            c.create_line(*rot([ex, ey, mx, my, ix, iy]), fill=VEIN, width=1.5, smooth=True)
+        if back:
+            nx, ny = rot([cx, by])
+            c.create_oval(nx - 5, ny - 5, nx + 5, ny + 5, fill=VEIN, outline="")
+            return
+        if abs(sx) < 0.3:       # edge-on while spinning
+            return
+
+        # iris looks toward the cursor
+        px, py = self.root.winfo_pointerxy()
+        dx, dy = px - self.x, py - (self.y - 45)
+        d = math.hypot(dx, dy) or 1
+        lx, ly = dx / d * 6, dy / d * 5
+        if eyes in ("x", "sleep", "blink", "squeeze"):
+            lx, ly = 0, 0
+        if eyes == "happy":
+            lx, ly = lx * 0.5, -5
+        ix, iy = rot([cx + (f * 4 + lx) * abs(sx), by + ly])
+        ir = 14 if eyes == "puppy" else 13
+        irx, iry = ir * abs(sx), ir * sy
+        c.create_oval(ix - irx, iy - iry, ix + irx, iy + iry, fill=IRIS, outline=IRIS_DARK, width=2)
+        c.create_oval(ix - irx * 0.7, iy - iry * 0.7, ix + irx * 0.7, iy + iry * 0.7,
+                      fill="", outline=IRIS_LIGHT, width=1.5)
+        if eyes == "x":
+            c.create_line(ix - 6, iy - 6, ix + 6, iy + 6, fill=INK, width=3)
+            c.create_line(ix - 6, iy + 6, ix + 6, iy - 6, fill=INK, width=3)
+        else:
+            pr = {"wide": 4, "puppy": 8.5, "sad": 6}.get(eyes, 6)
+            c.create_oval(ix - pr * abs(sx), iy - pr * sy, ix + pr * abs(sx), iy + pr * sy,
+                          fill=INK, outline="")
+            c.create_oval(ix - 6, iy - 7, ix - 1, iy - 2, fill="white", outline="")
+            c.create_oval(ix + 3, iy + 2, ix + 6, iy + 5, fill="white", outline="")
+
+        # eyelids (angle of the chord; 90 = open, 0 = half, negative = past the middle)
+        top, bot = {"blink": (0, 0), "sleep": (0, 0), "squeeze": (12, 12), "happy": (90, 22),
+                    "sad": (35, 90)}.get(eyes, (90, 90))
+        box = (cx - rx, by - ry, cx + rx, by + ry)
+        if top < 90:
+            c.create_arc(*box, start=top - tilt, extent=180 - 2 * top, style="chord",
+                         fill=LID, outline=BALL_LINE, width=2)
+        if bot < 90:
+            c.create_arc(*box, start=180 + bot - tilt, extent=180 - 2 * bot, style="chord",
+                         fill=LID, outline=BALL_LINE, width=2)
+        if eyes == "sleep":
+            for k in (-1, 0, 1):
+                lx_ = cx + k * 9
+                c.create_line(lx_, by + 1, lx_ + k * 2, by + 6, fill=INK, width=1.5)
+
+        # blush
+        for side in (-1, 1):
+            bx_, by_ = rot([cx + side * rx * 0.62, by + ry * 0.55])
+            c.create_oval(bx_ - 5, by_ - 2.5, bx_ + 5, by_ + 2.5, fill=BLUSH, outline="")
+
+        # a single expressive eyebrow
+        bt = by - ry - 7
+        if eyes in ("wide", "puppy", "sad"):
+            if eyes == "wide":
+                pts = [cx - 13, bt + 1, cx, bt - 5, cx + 13, bt + 1]
+            else:
+                pts = [cx - 13, bt - 3, cx, bt - 1, cx + 13, bt + 4]
+                if f < 0:
+                    pts = [cx - 13, bt + 4, cx, bt - 1, cx + 13, bt - 3]
+            c.create_line(*rot(pts), fill=INK, width=3, smooth=True, capstyle="round")
+
+    def draw_extras(self, cx, gy, sy):
+        c, t, a = self.c, self.t, self.action
+        head = gy - 17 - 56 * sy
+        if self.s["pinned"]:            # little push-pin: "staying put"
+            px_, py_ = cx - 26, head + 2
+            c.create_line(px_ + 4, py_ + 4, px_ + 9, py_ + 12, fill="#666", width=2)
+            c.create_oval(px_ - 5, py_ - 5, px_ + 6, py_ + 6, fill="#e74c3c", outline="#a93226", width=1.5)
+            c.create_oval(px_ - 2, py_ - 3, px_ + 1, py_, fill="#f5b7b1", outline="")
+        if a == "sleep":
+            for i in range(3):
+                ph = (t * 0.5 + i * 25) % 75
+                c.create_text(cx + 30 + ph * 0.4, head - ph * 0.5, text="z",
+                              font=(UI_FONT, 9 + i * 2, "bold"), fill="#6b7fa8")
+        if a in ("dance", "celebrate"):
+            sym = "\u266a" if a == "dance" else "\u2665"
+            col = "#7a5cff" if a == "dance" else "#ff6b8b"
+            for i in range(2):
+                ph = (t + i * 30) % 60
+                c.create_text(cx + (-40 if i else 40) + math.sin(ph * 0.2) * 5, head + 10 - ph * 0.6,
+                              text=sym, font=(SYMBOL_FONT, 13, "bold"), fill=col)
+        if self.reminder == "water":
+            yy = head + 18 + math.sin(t * 0.2) * 3
+            c.create_polygon(cx + 48, yy - 12, cx + 41, yy, cx + 55, yy, fill=WATER, outline="")
+            c.create_oval(cx + 41, yy - 6, cx + 55, yy + 7, fill=WATER, outline="")
+        elif self.reminder == "walk":
+            c.create_text(cx + 48, head + 15 + math.sin(t * 0.3) * 3, text="!",
+                          font=(UI_FONT, 18, "bold"), fill="#ff7a3d")
+        if self.intense and not self.reminder and a != "sleep":
+            yy = head + 8 + (t % 40) * 0.3
+            c.create_oval(cx - 34, yy, cx - 28, yy + 8, fill=WATER, outline="")
+            c.create_polygon(cx - 34, yy + 3, cx - 31, yy - 4, cx - 28, yy + 3, fill=WATER, outline="")
+        if a == "look":
+            c.create_text(cx + 32, head - 6, text="?", font=(UI_FONT, 14, "bold"), fill="#555")
+
+    def draw_bubble(self, cx, bottom, feet):
+        if not self.bubble or (time.time() > self.bubble_until and not self.reminder):
+            return
+        c = self.c
+        txt = c.create_text(0, 0, text=self.bubble, font=FONT, fill="#333", width=W - 40,
+                            justify="center", anchor="n")
+        x1, y1, x2, y2 = c.bbox(txt)
+        tw, th = x2 - x1 + 20, y2 - y1 + 12
+        bx = max(tw / 2 + 3, min(W - tw / 2 - 3, cx))
+        below = bottom - th - 12 < 2
+        top = feet + 14 if below else bottom - th - 10
+        c.coords(txt, bx, top + 6)
+        x1, y1, x2, y2 = bx - tw / 2, top, bx + tw / 2, top + th
+        tx = max(x1 + 14, min(x2 - 14, cx))
+        r = 10
+        if below:
+            pts = [x1 + r, y1, tx - 7, y1, tx, y1 - 10, tx + 7, y1, x2 - r, y1, x2, y1, x2, y1 + r,
+                   x2, y2 - r, x2, y2, x2 - r, y2, x1 + r, y2, x1, y2, x1, y2 - r, x1, y1 + r, x1, y1]
+        else:
+            pts = [x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y2 - r, x2, y2,
+                   x2 - r, y2, tx + 7, y2, tx, y2 + 10, tx - 7, y2,
+                   x1 + r, y2, x1, y2, x1, y2 - r, x1, y1 + r, x1, y1]
+        b = c.create_polygon(pts, smooth=True, fill="white", outline="#888", width=1.5)
+        c.tag_raise(txt, b)
+
+    def run(self):
+        self.root.mainloop()
+
+
+if __name__ == "__main__":
+    if not already_running():
+        Eyegor().run()
