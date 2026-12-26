@@ -150,7 +150,7 @@ Open an Issue for bugs or ideas (Mac testers especially welcome!), or make a bra
 
 **Made by Babak Safa (Safa Lab).**
 
-<sub>AI assistance: Claude Opus 5.5 (Anthropic).</sub> The logo shows the lab's own iris images.
+<sub>AI assistance: Claude Opus 5.5 (Anthropic).</sub>
 
 ### AI use statement
 
