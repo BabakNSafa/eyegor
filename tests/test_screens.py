@@ -74,9 +74,9 @@ check("error log leaves out your home folder", os.path.expanduser("~") not in te
 os.remove(m.LOG_FILE)
 p.root.destroy()
 
-if sys.platform == "win32":                     # the real detection, with real windows from another program
+if sys.platform != "darwin":                     # the real detection, with real windows from another program
     full = real_monitors()[0]["full"]
-    for name, code, want in (("maximized window", "r.state('zoomed')", False),
+    for name, code, want in (("maximized window", "r.state('zoomed')" if sys.platform == "win32" else "r.attributes('-zoomed',True)", False),
                              ("full-screen window", "r.attributes('-fullscreen',True)", True)):
         w = subprocess.Popen([sys.executable, "-c", "import tkinter as tk;r=tk.Tk();r.attributes('-topmost',True);"
                               f"{code};r.after(200,r.focus_force);r.after(6000,r.destroy);r.mainloop()"])
@@ -86,10 +86,13 @@ if sys.platform == "win32":                     # the real detection, with real 
             got = real_busy(full)
         time.sleep(0.5)
         got = real_busy(full)
+        pid = m.ctypes.c_ulong(0)
+        if m.IS_WIN:
+            m._u32.GetWindowThreadProcessId(m._u32.GetForegroundWindow(), m.ctypes.byref(pid))
         w.kill()
         w.wait()
-        if want and not got and os.environ.get("GITHUB_ACTIONS"):
-            print("NOTE full-screen window not checked: this machine doesn't let a test take the foreground")
+        if m.IS_WIN and pid.value != w.pid:
+            print(f"NOTE {name} not checked: Windows kept another window in front")
         else:
             check(f"{name}: {'hide' if want else 'stay'}", got is want)
 finish()

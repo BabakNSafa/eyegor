@@ -11,9 +11,10 @@ Drag        : pick Eyegor up and throw it
 Right-click : menu (stats, snooze, research, settings, about, quit)
               (on a Mac: Control-click or two-finger click)
 
-Only standard-library Python (tkinter + ctypes). Windows and macOS.
+Only standard-library Python (tkinter + ctypes). Windows, macOS and Linux.
 Eyegor only asks the operating system *when* the keyboard or mouse was last
-used (Windows: GetLastInputInfo, macOS: CGEventSourceSecondsSinceLastEventType).
+used (Windows: GetLastInputInfo, macOS: CGEventSourceSecondsSinceLastEventType,
+Linux: XScreenSaverQueryInfo, or GNOME's idle monitor under Wayland).
 It never sees *what* you type.
 """
 
@@ -47,6 +48,7 @@ from datetime import date, timedelta
 
 IS_WIN = sys.platform == "win32"
 IS_MAC = sys.platform == "darwin"
+IS_LINUX = sys.platform.startswith("linux")
 VERSION = "1.6.0"
 MAKER = "Babak Safa (Safa Lab)"
 AI_HELP = "Claude Opus 5.5 and 5.6 (Anthropic)"
@@ -185,8 +187,6 @@ if IS_WIN:
 
 # ================================================================ macOS
 elif IS_MAC:
-    import fcntl
-
     _cg = ctypes.cdll.LoadLibrary(
         "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
     _cg.CGEventSourceSecondsSinceLastEventType.restype = ctypes.c_double
@@ -241,6 +241,306 @@ elif IS_MAC:
         except Exception:
             return False
 
+# ================================================================ Linux
+elif IS_LINUX:
+    # The window work below talks to X11, which Wayland desktops also provide (XWayland).
+    if FROZEN:                                  # programs Eyegor starts need the system's own libraries
+        if "LD_LIBRARY_PATH_ORIG" in os.environ:
+            os.environ["LD_LIBRARY_PATH"] = os.environ["LD_LIBRARY_PATH_ORIG"]
+        else:
+            os.environ.pop("LD_LIBRARY_PATH", None)
+
+    HOME = os.path.expanduser("~")
+    DATA_DIR = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local", "share"), "Eyegor")
+    UI_FONT, SYMBOL_FONT = "sans-serif", "DejaVu Sans"
+    CONFIG_DIR = os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config")
+    STARTUP_FILE = os.path.join(CONFIG_DIR, "autostart", "eyegor.desktop")
+    WAYLAND = bool(os.environ.get("WAYLAND_DISPLAY")) or os.environ.get("XDG_SESSION_TYPE") == "wayland"
+
+    class XPoint(ctypes.Structure):
+        _fields_ = [("x", ctypes.c_short), ("y", ctypes.c_short)]
+
+    class XScreenSaverInfo(ctypes.Structure):
+        _fields_ = [("window", ctypes.c_ulong), ("state", ctypes.c_int), ("kind", ctypes.c_int),
+                    ("til_or_since", ctypes.c_ulong), ("idle", ctypes.c_ulong), ("event_mask", ctypes.c_ulong)]
+
+    class XRRMonitorInfo(ctypes.Structure):
+        _fields_ = [("name", ctypes.c_ulong), ("primary", ctypes.c_int), ("automatic", ctypes.c_int),
+                    ("noutput", ctypes.c_int), ("x", ctypes.c_int), ("y", ctypes.c_int),
+                    ("width", ctypes.c_int), ("height", ctypes.c_int), ("mwidth", ctypes.c_int),
+                    ("mheight", ctypes.c_int), ("outputs", ctypes.c_void_p)]
+
+    class X11:
+        """A small connection of our own to the X server (None in _x when there isn't one)."""
+
+        def __init__(self):
+            self.x = ctypes.CDLL("libX11.so.6")
+            self.ext = ctypes.CDLL("libXext.so.6")
+            self.ss = self.rr = None
+            try:
+                self.ss = ctypes.CDLL("libXss.so.1")
+            except OSError:
+                pass
+            try:
+                self.rr = ctypes.CDLL("libXrandr.so.2")
+            except OSError:
+                pass
+            P, L, I, U = ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_uint
+            ptr = ctypes.POINTER
+
+            def sig(lib, name, res, *args):
+                f = getattr(lib, name)
+                f.restype, f.argtypes = res, args
+            for name, res, *args in (
+                    ("XOpenDisplay", P, ctypes.c_char_p), ("XDefaultRootWindow", L, P), ("XSync", I, P, I),
+                    ("XFree", I, P), ("XInternAtom", L, P, ctypes.c_char_p, I),
+                    ("XQueryTree", I, P, L, ptr(L), ptr(L), ptr(P), ptr(U)),
+                    ("XGetWindowProperty", I, P, L, L, ctypes.c_long, ctypes.c_long, I, L, ptr(L), ptr(I), ptr(L),
+                     ptr(L), ptr(P)),
+                    ("XGetGeometry", I, P, L, ptr(L), ptr(I), ptr(I), ptr(U), ptr(U), ptr(U), ptr(U)),
+                    ("XTranslateCoordinates", I, P, L, L, I, I, ptr(I), ptr(I), ptr(L)),
+                    ("XCreatePixmap", L, P, L, U, U, U), ("XCreateGC", P, P, L, L, P),
+                    ("XSetForeground", I, P, P, L), ("XSetLineAttributes", I, P, P, U, I, I, I),
+                    ("XFillRectangle", I, P, L, P, I, I, U, U), ("XFillArc", I, P, L, P, I, I, U, U, I, I),
+                    ("XDrawArc", I, P, L, P, I, I, U, U, I, I), ("XFillPolygon", I, P, L, P, P, I, I, I),
+                    ("XDrawLines", I, P, L, P, P, I, I), ("XSetErrorHandler", P, P)):
+                sig(self.x, name, res, *args)
+            sig(self.ext, "XShapeCombineMask", None, P, L, I, I, I, L, I)
+            if self.ss:
+                sig(self.ss, "XScreenSaverAllocInfo", ptr(XScreenSaverInfo))
+                sig(self.ss, "XScreenSaverQueryInfo", I, P, L, ptr(XScreenSaverInfo))
+            if self.rr:
+                sig(self.rr, "XRRGetMonitors", ptr(XRRMonitorInfo), P, L, I, ptr(I))
+                sig(self.rr, "XRRFreeMonitors", None, ptr(XRRMonitorInfo))
+            self.d = self.x.XOpenDisplay(None)
+            if not self.d:
+                raise OSError("no X display")
+            self.root = self.x.XDefaultRootWindow(self.d)
+            self.info = self.ss.XScreenSaverAllocInfo() if self.ss else None
+            # A window can close while we ask about it. X would end the program; carry on instead.
+            kind = ctypes.CFUNCTYPE(I, P, P)
+
+            def on_error(display, event):
+                return 0 if display == self.d or not self._before else self._before(display, event)
+            self._handler = kind(on_error)
+            before = self.x.XSetErrorHandler(ctypes.cast(self._handler, P))
+            self._before = kind(before) if before else None
+
+        def prop(self, win, name):
+            """A window property as a list of numbers."""
+            kind, fmt, n, left, data = (ctypes.c_ulong(), ctypes.c_int(), ctypes.c_ulong(), ctypes.c_ulong(),
+                                        ctypes.c_void_p())
+            atom = self.x.XInternAtom(self.d, name.encode(), 0)
+            r = self.x.XGetWindowProperty(self.d, win, atom, 0, 64, 0, 0, ctypes.byref(kind), ctypes.byref(fmt),
+                                          ctypes.byref(n), ctypes.byref(left), ctypes.byref(data))
+            if r or not data.value:
+                return []
+            out = list(ctypes.cast(data, ctypes.POINTER(ctypes.c_ulong))[:n.value]) if fmt.value == 32 else []
+            self.x.XFree(data)
+            return out
+
+        def rect(self, win):
+            """(left, top, right, bottom) of a window on the desktop."""
+            r, c = ctypes.c_ulong(), ctypes.c_ulong()
+            x, y = ctypes.c_int(), ctypes.c_int()
+            w, h, b, depth = (ctypes.c_uint() for _ in range(4))
+            ref = ctypes.byref
+            if not self.x.XGetGeometry(self.d, win, ref(r), ref(x), ref(y), ref(w), ref(h), ref(b), ref(depth)):
+                return None
+            self.x.XTranslateCoordinates(self.d, win, self.root, 0, 0, ref(x), ref(y), ref(c))
+            return x.value, y.value, x.value + w.value, y.value + h.value
+
+        def outermost(self, win):
+            """Tk puts a window of its own around ours: find the one that sits on the desktop."""
+            for _ in range(6):
+                r, parent, kids, n = ctypes.c_ulong(), ctypes.c_ulong(), ctypes.c_void_p(), ctypes.c_uint()
+                if not self.x.XQueryTree(self.d, win, ctypes.byref(r), ctypes.byref(parent), ctypes.byref(kids),
+                                         ctypes.byref(n)):
+                    return None
+                if kids.value:
+                    self.x.XFree(kids)
+                if parent.value in (0, r.value):
+                    return win
+                win = parent.value
+            return None
+
+    try:
+        _x = X11()
+    except (OSError, AttributeError):
+        _x = None
+
+    class WindowShape:
+        """Linux has no see-through colour, so the window is cut to the outline of what is drawn on it.
+        Clicks outside the outline reach the windows below."""
+
+        def __init__(self, root, canvas, w, h):
+            self.tk, self.c, self.w, self.h, self.win = root, canvas, w, h, None
+            if _x:
+                self.mask = _x.x.XCreatePixmap(_x.d, _x.root, w, h, 1)
+                self.gc = _x.x.XCreateGC(_x.d, self.mask, 0, None)
+
+        @staticmethod
+        def curve(pts, closed):
+            """The points of a smooth Tk line or polygon."""
+            n = len(pts)
+            if n < 3:
+                return pts
+            mid = lambda a, b: ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+            out = [] if closed else [pts[0]]
+            for i in range(n) if closed else range(1, n - 1):
+                a = mid(pts[i - 1], pts[i]) if closed or i > 1 else pts[0]
+                b = mid(pts[i], pts[(i + 1) % n]) if closed or i < n - 2 else pts[-1]
+                for k in range(1, 7):
+                    u = k / 6
+                    out.append(tuple((1 - u) ** 2 * a[q] + 2 * u * (1 - u) * pts[i][q] + u * u * b[q] for q in (0, 1)))
+            return out
+
+        def apply(self):
+            if not _x:
+                return
+            if self.win is None:
+                self.win = _x.outermost(self.tk.winfo_id())
+                if self.win is None:
+                    return
+            x, d, m, gc, c = _x.x, _x.d, self.mask, self.gc, self.c
+            x.XSetForeground(d, gc, 0)
+            x.XFillRectangle(d, m, gc, 0, 0, self.w, self.h)
+            x.XSetForeground(d, gc, 1)
+            for item in c.find_all():
+                kind, co = c.type(item), c.coords(item)
+                if kind == "text":                  # a small round label behind loose letters
+                    x1, y1, x2, y2 = c.bbox(item) or (0, 0, 0, 0)
+                    x.XFillArc(d, m, gc, x1 - 2, y1 - 1, x2 - x1 + 4, y2 - y1 + 2, 0, 360 * 64)
+                    continue
+                fill = c.itemcget(item, "fill")
+                edge = fill if kind == "line" else c.itemcget(item, "outline")
+                if edge:
+                    width = max(1, round(float(c.itemcget(item, "width"))))
+                    x.XSetLineAttributes(d, gc, width, 0, 2 if kind == "line" else 1, 1)
+                if kind in ("oval", "arc", "rectangle"):
+                    x1, y1, x2, y2 = (round(v) for v in co)
+                    if kind == "rectangle":
+                        x.XFillRectangle(d, m, gc, x1, y1, max(1, x2 - x1), max(1, y2 - y1))
+                        continue
+                    if kind == "arc":               # eyelids: always inside the eyeball
+                        continue
+                    if fill:
+                        x.XFillArc(d, m, gc, x1, y1, x2 - x1, y2 - y1, 0, 360 * 64)
+                    if edge:
+                        x.XDrawArc(d, m, gc, x1, y1, x2 - x1, y2 - y1, 0, 360 * 64)
+                    continue
+                pts = list(zip(co[::2], co[1::2]))
+                if c.itemcget(item, "smooth") not in ("0", "", "false"):
+                    pts = self.curve(pts, kind == "polygon")
+                if kind == "polygon":
+                    pts.append(pts[0])
+                xy = (XPoint * len(pts))(*[(round(a), round(b)) for a, b in pts])
+                if kind == "polygon" and fill:
+                    x.XFillPolygon(d, m, gc, xy, len(pts), 0, 0)
+                if edge:
+                    x.XDrawLines(d, m, gc, xy, len(pts), 0)
+            _x.ext.XShapeCombineMask(d, self.win, 0, 0, 0, m, 0)
+            x.XSync(d, 0)
+
+    _wayland_idle = [None]
+
+    def _watch_wayland_idle():
+        """Under Wayland only the desktop knows when you last typed. GNOME tells; ask it once a second."""
+        cmd = ["gdbus", "call", "--session", "--dest", "org.gnome.Mutter.IdleMonitor", "--object-path",
+               "/org/gnome/Mutter/IdleMonitor/Core", "--method", "org.gnome.Mutter.IdleMonitor.GetIdletime"]
+        while True:
+            try:
+                out = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+                n = re.search(r"uint64 (\d+)", out.stdout)
+                if not n:
+                    return                      # not GNOME
+                _wayland_idle[0] = int(n.group(1)) / 1000
+            except (OSError, subprocess.SubprocessError):
+                return
+            time.sleep(1)
+
+    if WAYLAND:
+        threading.Thread(target=_watch_wayland_idle, daemon=True).start()
+
+    def idle_seconds():
+        if _wayland_idle[0] is not None:
+            return _wayland_idle[0]
+        if _x and _x.info and _x.ss.XScreenSaverQueryInfo(_x.d, _x.root, _x.info):
+            return _x.info.contents.idle / 1000
+        return 0.0
+
+    def last_input_tick():
+        return None
+
+    def monitors(root=None):
+        found, n = [], ctypes.c_int(0)
+        if _x and _x.rr:
+            info = _x.rr.XRRGetMonitors(_x.d, _x.root, 1, ctypes.byref(n))
+            for m in info[:n.value] if info and n.value > 0 else []:
+                found.append({"full": (m.x, m.y, m.x + m.width, m.y + m.height), "main": bool(m.primary)})
+            if info:
+                _x.rr.XRRFreeMonitors(info)
+        if not found:
+            r = (_x and _x.rect(_x.root)) or (0, 0, 1280, 800)
+            found = [{"full": r, "main": True}]
+        found.sort(key=lambda m: not m["main"])
+        found[0]["main"] = True
+        area = _x.prop(_x.root, "_NET_WORKAREA")[:4] if _x else []      # one box around all screens
+        for m in found:
+            l, t, r, b = m["full"]
+            if len(area) == 4:
+                l, t = max(l, area[0]), max(t, area[1])
+                r, b = min(r, area[0] + area[2]), min(b, area[1] + area[3])
+            m["work"] = (l, t, r, b) if r - l > 300 and b - t > 300 else m["full"]
+        return found
+
+    def work_area(root=None):
+        return monitors(root)[0]["work"]
+
+    def screen_is_busy(full):
+        """True while the window in front is full screen on the screen `full`."""
+        if not _x:
+            return False
+        top = (_x.prop(_x.root, "_NET_ACTIVE_WINDOW") or [0])[0]
+        if not top or _x.x.XInternAtom(_x.d, b"_NET_WM_STATE_FULLSCREEN", 0) not in _x.prop(top, "_NET_WM_STATE"):
+            return False
+        r = _x.rect(top)
+        return bool(r and r[0] <= full[0] + 2 and r[1] <= full[1] + 2 and r[2] >= full[2] - 2 and r[3] >= full[3] - 2)
+
+    def documents_dir():
+        try:
+            with open(os.path.join(CONFIG_DIR, "user-dirs.dirs"), encoding="utf-8") as f:
+                m = re.search(r'^XDG_DOCUMENTS_DIR="(.+)"', f.read(), re.M)
+            if m:
+                return m.group(1).replace("$HOME", HOME)
+        except OSError:
+            pass
+        return os.path.join(HOME, "Documents")
+
+    def set_startup(on):
+        """Add or remove an autostart entry so Eyegor starts when you log in."""
+        try:
+            if not on:
+                if os.path.exists(STARTUP_FILE):
+                    os.remove(STARTUP_FILE)
+                return True
+            cmd = [sys.executable] if FROZEN else [sys.executable, os.path.abspath(__file__)]
+            quote = lambda a: '"' + re.sub(r'(["`$\\])', r"\\\1", a).replace("\\", "\\\\").replace("%", "%%") + '"'
+            os.makedirs(os.path.dirname(STARTUP_FILE), exist_ok=True)
+            with open(STARTUP_FILE, "w", encoding="utf-8") as f:
+                f.write("[Desktop Entry]\nType=Application\nName=Eyegor\nComment=Walking-eyeball break buddy\n"
+                        f"Exec={' '.join(map(quote, cmd))}\nTerminal=false\n")
+            return True
+        except OSError:
+            return False
+
+else:
+    sys.exit("Eyegor runs on Windows, macOS and Linux.")
+
+
+if not IS_WIN:                                  # Mac and Linux: a lock file, so only one Eyegor runs
+    import fcntl
+
     def already_running():
         global _lock
         os.makedirs(DATA_DIR, exist_ok=True)
@@ -257,9 +557,6 @@ elif IS_MAC:
             _lock.close()
             _lock = None
 
-else:
-    sys.exit("Eyegor runs on Windows and macOS.")
-
 
 def startup_enabled():
     return os.path.exists(STARTUP_FILE)
@@ -272,7 +569,7 @@ def startup_enabled():
 REPO = "BabakNSafa/eyegor"
 RELEASES_URL = f"https://github.com/{REPO}/releases"
 API_LATEST = f"https://api.github.com/repos/{REPO}/releases/latest"
-ASSET_NAME = "Eyegor-Windows.zip" if IS_WIN else "Eyegor-macOS.zip"
+ASSET_NAME = "Eyegor-Windows.zip" if IS_WIN else "Eyegor-macOS.zip" if IS_MAC else "Eyegor-Linux.zip"
 
 
 def parse_version(text):
@@ -307,7 +604,7 @@ def app_location():
     """The file or bundle that an update replaces (None when running from source)."""
     if not FROZEN:
         return None
-    if IS_WIN:
+    if not IS_MAC:
         return sys.executable
     app = os.path.abspath(os.path.join(os.path.dirname(sys.executable), "..", ".."))
     return app if app.endswith(".app") else None
@@ -340,9 +637,11 @@ def download_update(info, workdir):
                 if not dest.startswith(os.path.realpath(out) + os.sep):
                     raise RuntimeError("The download looks wrong, so I didn't install it.")
             z.extractall(out)
-        new = os.path.join(out, "Eyegor.exe")
+        new = os.path.join(out, "Eyegor.exe" if IS_WIN else "Eyegor")
     if not os.path.exists(new):
         raise RuntimeError("The download didn't contain Eyegor.")
+    if IS_LINUX:
+        os.chmod(new, 0o755)                    # unpacking a zip drops the "may run" mark
     return new
 
 
@@ -371,6 +670,8 @@ def install_update(new, target):
     env = dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1")   # new copy unpacks its own files
     if IS_MAC:
         subprocess.Popen(["open", "-n", target, "--args", "--after-update"], env=env)
+    elif IS_LINUX:
+        subprocess.Popen([target, "--after-update"], cwd=os.path.dirname(target), env=env, start_new_session=True)
     else:
         subprocess.Popen([target, "--after-update"], cwd=os.path.dirname(target), env=env,
                          creationflags=0x00000008 | 0x00000200)   # detached, new process group
@@ -432,7 +733,10 @@ DEFAULTS = {
     "screen": "stay",      # stay = the screen you put me on | follow = the screen you're using
     "home": None,          # a point on the screen Eyegor lives on (None = main screen)
     "look": "classic",     # see LOOKS ("daily" = a different one each day)
-    "outfit": "none",      # see OUTFITS
+    "outfit": "none",      # see OUTFITS and COSTUMES
+    "occasions": True,     # dress up around holidays
+    "outfit_day": "",      # you chose an outfit on this day: no costume until tomorrow
+    "greeted": "",         # last day with a holiday greeting
     "updates": "ask",      # auto = install by itself | ask = tell me first | off = never check
     "last_update_check": 0,
     "last_paper_check": 0,
@@ -476,7 +780,48 @@ LOOKS = {
 }
 OUTFITS = {"none": "Nothing", "glasses": "Glasses", "grad": "Graduation cap", "tophat": "Top hat",
            "party": "Party hat", "bow": "Bow tie", "scarf": "Scarf"}
-HATS = ("grad", "tophat", "party")
+# Holiday costumes: name, greeting on the day itself
+COSTUMES = {
+    "newyear": ("New Year", "Happy New Year!"),
+    "valentine": ("Valentine's Day", "Happy Valentine's Day! You're a sight for sore eyes."),
+    "patrick": ("St. Patrick's Day", "Happy St. Patrick's Day!"),
+    "nowruz": ("Nowruz", "Nowruz Mobarak! Happy new year!"),
+    "easter": ("Easter", "Happy Easter!"),
+    "earth": ("Earth Day", "Happy Earth Day!"),
+    "july4": ("Independence Day", "Happy Fourth of July!"),
+    "sight": ("World Sight Day", "It's World Sight Day! When was your last eye exam?"),
+    "halloween": ("Halloween", "Happy Halloween! Eye see you..."),
+    "thanksgiving": ("Thanksgiving", "Happy Thanksgiving! Gobble gobble."),
+    "christmas": ("Christmas", "Merry Christmas!"),
+}
+HATS = ("grad", "tophat", "party", "newyear", "valentine", "patrick", "nowruz", "easter", "earth", "july4",
+        "halloween", "christmas")
+
+
+def easter_sunday(y):
+    """Western Easter (the anonymous Gregorian algorithm)."""
+    a, b, c = y % 19, y // 100, y % 100
+    h = (19 * a + b - b // 4 - (b - (b + 8) // 25 + 1) // 3 + 15) % 30
+    k = (32 + 2 * (b % 4) + 2 * (c // 4) - h - c % 4) % 7
+    m = (a + 11 * h + 22 * k) // 451
+    n = h + k - 7 * m + 114
+    return date(y, n // 31, n % 31 + 1)
+
+
+def occasion(d):
+    """(costume, True on the day itself) for the date d, or (None, False)."""
+    thursday = lambda month, nth: date(d.year, month, 1 + (3 - date(d.year, month, 1).weekday()) % 7 + 7 * (nth - 1))
+    for key, day, before, after in (
+            ("newyear", date(d.year, 1, 1), 0, 1), ("newyear", date(d.year + 1, 1, 1), 1, 0),
+            ("valentine", date(d.year, 2, 14), 1, 0), ("patrick", date(d.year, 3, 17), 0, 0),
+            ("nowruz", date(d.year, 3, 20), 1, 2),          # the spring equinox: March 19, 20 or 21
+            ("easter", easter_sunday(d.year), 2, 0), ("earth", date(d.year, 4, 22), 0, 0),
+            ("july4", date(d.year, 7, 4), 1, 0), ("sight", thursday(10, 2), 0, 0),
+            ("halloween", date(d.year, 10, 31), 6, 0), ("thanksgiving", thursday(11, 4), 3, 0),
+            ("christmas", date(d.year, 12, 25), 7, 1)):
+        if -before <= (d - day).days <= after:
+            return key, d == day
+    return None, False
 FONT = (UI_FONT, 10)
 
 QUIPS = [
@@ -816,12 +1161,16 @@ class Eyegor:
         if IS_MAC:
             bg = "systemTransparent"
             r.attributes("-transparent", True)
+        elif IS_LINUX:                          # cut to shape after each drawing, see WindowShape
+            bg = "white"
+            r.geometry("+-3000+-3000")          # out of sight until the first drawing
         else:
             bg = KEY
             r.attributes("-transparentcolor", KEY)
         r.config(bg=bg)
         self.c = tk.Canvas(r, width=W, height=H, bg=bg, highlightthickness=0, bd=0)
         self.c.pack()
+        self.shape = WindowShape(r, self.c, W, H) if IS_LINUX else None
 
         r.report_callback_exception = lambda *exc: log_error("".join(traceback.format_exception(*exc)))
         self.load()
@@ -838,6 +1187,7 @@ class Eyegor:
         self.pcx, self.pgy = W / 2, GROUND
         self.about_win = None
         self.log_win = None
+        self.log_waiting = False
         self.airborne = True
         self.facing = 1
         self.squash = 1.0
@@ -952,8 +1302,9 @@ class Eyegor:
             log[today] = [self.s["water_today"], self.s["walks_today"]]
         try:
             log = merge_history(log, today)
+            self.log_waiting = False
         except (OSError, ValueError, csv.Error):
-            pass                                # e.g. open in Excel: kept here, written next time
+            self.log_waiting = True             # e.g. open in Excel: kept here, tried again every minute
         self.s["log"] = log
         self.save()
 
@@ -1037,7 +1388,19 @@ class Eyegor:
 
         if now >= self.next_reload:
             self.next_reload = now + 60
+            if self.log_waiting:
+                self.log_today()
             self.reload_facts()
+
+        # a holiday greeting, once, when you're there to see it
+        if (self.s["occasions"] and self.s["greeted"] != self.s["day"] and idle < 60 and not self.reminder
+                and not self.asleep and not self.hidden and now > self.bubble_until):
+            costume, today = occasion(date.fromisoformat(self.s["day"]))
+            self.s["greeted"] = self.s["day"]
+            self.save()
+            if today:
+                self.say(COSTUMES[costume][1], 6)
+                self.start("celebrate", 120)
 
         # 20-20-20 nudge (optional)
         if idle < brk:
@@ -1404,7 +1767,15 @@ class Eyegor:
                                     command=lambda val=val: self.set(key, val, "How do I look?"))
             st.add_cascade(label=title, menu=sub)
         style_menu("My look", "look", {k: v[0] for k, v in LOOKS.items()})
-        style_menu("What I wear", "outfit", OUTFITS)
+        wear, wv = tk.Menu(st, tearoff=0), self.var(tk.StringVar, self.outfit if self.outfit in COSTUMES
+                                                    else self.s["outfit"])
+        holiday = tk.Menu(wear, tearoff=0)
+        for sub, options in ((wear, list(OUTFITS.items()) + [("daily", "Surprise me every day")]),
+                             (holiday, [(k, v[0]) for k, v in COSTUMES.items()])):
+            for val, label in options:
+                sub.add_radiobutton(label=label, value=val, variable=wv, command=lambda val=val: self.set_outfit(val))
+        wear.add_cascade(label="Holiday costumes", menu=holiday)
+        st.add_cascade(label="What I wear", menu=wear)
         st.add_separator()
 
         talk = tk.Menu(st, tearoff=0)
@@ -1416,6 +1787,7 @@ class Eyegor:
         st.add_cascade(label=f"How much I talk   ({self.s['chatter'].title()})", menu=talk)
 
         for key, label, msg_on, msg_off in (
+                ("occasions", "Dress up for holidays", "I love dressing up!", "No costumes, got it."),
                 ("research", "Share research findings", "I'll share research findings!",
                  "Okay, no more research."),
                 ("eye_breaks", "20-20-20 eye-break nudges (every 20 min)", "I'll remind you to look far away.",
@@ -1423,7 +1795,7 @@ class Eyegor:
                 ("intense_boost", "Remind me sooner when I work intensely", "I'll watch for intense work.",
                  "Same timing no matter what."),
                 *((("hide_full", "Hide during presentations and full screen", "I'll stay out of the way.",
-                    "I'll stay where I am, even on top of slides."),) if IS_WIN else ())):
+                    "I'll stay where I am, even on top of slides."),) if not IS_MAC else ())):
             v = self.var(tk.BooleanVar, self.s[key])
             st.add_checkbutton(label=label, variable=v,
                                command=lambda k=key, v=v, a=msg_on, b=msg_off:
@@ -1551,7 +1923,7 @@ class Eyegor:
             if IS_WIN:
                 os.startfile(FACTS_DIR)
             else:
-                subprocess.Popen(["open", FACTS_DIR])
+                subprocess.Popen(["open" if IS_MAC else "xdg-open", FACTS_DIR])
         except OSError:
             self.say("I couldn't open the folder.", 3)
 
@@ -1579,7 +1951,7 @@ class Eyegor:
         B("Drag: pick Eyegor up and throw it. It lands where you drop it (or falls to the taskbar "
           "in taskbar-only mode).")
         B("Hiding: " + ("Eyegor disappears during slide shows, full-screen video and games, and saves its "
-                       "reminders for afterwards. " if IS_WIN else "")
+                       "reminders for afterwards. " if not IS_MAC else "")
           + "Before sharing your screen, use Hide for a while. Start Eyegor again to bring it back.")
         B("Right-click: today's stats, snooze, research, settings and this page.")
         B("Ignore a reminder and after 90 seconds Eyegor follows your cursor with puppy eyes. "
@@ -2136,6 +2508,8 @@ class Eyegor:
         self.draw_extras(cx, gy - bob, sy)
         hat = 12 if self.outfit in HATS else 0
         self.draw_bubble(cx, gy - bob - 56 * abs(sy) - 42 - hat, gy)
+        if self.shape:
+            self.shape.apply()
 
     def rot(self, pts, ox, oy, deg):
         if not deg:
@@ -2170,7 +2544,17 @@ class Eyegor:
 
     @property
     def outfit(self):
+        if self.s["occasions"] and self.s["outfit_day"] != self.s["day"]:
+            costume = occasion(date.fromisoformat(self.s["day"]))[0]
+            if costume:
+                return costume
+        if self.s["outfit"] in COSTUMES:
+            return self.s["outfit"]
         return self._choice("outfit", OUTFITS)
+
+    def set_outfit(self, name):
+        self.s["outfit_day"] = self.s["day"]
+        self.set("outfit", name, "How do I look?")
 
     def draw_outfit(self, cx, by, rx, ry, rot, back):
         c, o, f = self.c, self.outfit, self.facing
@@ -2189,6 +2573,8 @@ class Eyegor:
             c.create_line(*P(-9, t - 2, 9, t - 5), fill="#ffe66d", width=3)
             x, y = P(0, t - 20)
             c.create_oval(x - 4, y - 4, x + 4, y + 4, fill="#ffe66d", outline="")
+        elif o in COSTUMES:
+            self.draw_costume(o, P, t, ry, f, back)
         elif o == "bow":
             y = ry * 0.86
             c.create_polygon(*P(0, y, -13, y - 7, -13, y + 7), fill="#c0392b", outline="#7e1f15")
@@ -2204,6 +2590,118 @@ class Eyegor:
             w = 17 * rx / 28
             c.create_oval(x - w, y - 17, x + w, y + 17, fill="", outline="#33363f", width=3)
             c.create_line(*P(f * 5 - f * 17, -2, -f * 27, -6), fill="#33363f", width=3)
+
+    def draw_costume(self, o, P, t, ry, f, back):
+        c = self.c
+
+        def dot(x, y, r, col, line=""):
+            x, y = P(x, y)
+            c.create_oval(x - r, y - r, x + r, y + r, fill=col, outline=line)
+
+        def heart(x, y, r, col):
+            c.create_polygon(*P(x, y + r, x - r * 1.5, y - r * 0.4, x - r * 0.9, y - r * 1.5, x, y - r * 0.5,
+                                x + r * 0.9, y - r * 1.5, x + r * 1.5, y - r * 0.4), fill=col, outline="", smooth=True)
+
+        def star(x, y, r, col):
+            pts = []
+            for k in range(10):
+                q = r if k % 2 == 0 else r * 0.45
+                pts += [x + q * math.sin(k * math.pi / 5), y - q * math.cos(k * math.pi / 5)]
+            c.create_polygon(*P(*pts), fill=col, outline="")
+
+        if o == "newyear":
+            c.create_polygon(*P(-14, t + 4, 14, t + 4, 0, t - 24), fill="#f4c542", outline="#a9821a")
+            c.create_line(*P(-10, t - 3, 10, t - 3), fill="#2b2b35", width=3)
+            star(0, t - 25, 7, "#fff3b0")
+            for k, col in enumerate(("#ff6b6b", "#5bc0eb", "#8d6bd1", "#3fae72", "#ff8fb1", "#f4c542")):
+                x = -45 + k * 18
+                dot(x, t - 12 + (self.t * 0.6 + k * 23) % 48, 2.5, col)
+        elif o == "valentine":
+            for s in (-1, 1):
+                c.create_line(*P(s * 9, t + 3, s * 14, t - 11), fill="#c0392b", width=2)
+                heart(s * 15, t - 14, 6, "#e8415c")
+            if not back:
+                heart(-f * 14, ry * 0.52, 6, "#e8415c")
+        elif o == "patrick":
+            c.create_polygon(*P(-13, t + 4, 13, t + 4, 14, t - 17, -14, t - 17), fill="#2e8b57", outline="")
+            c.create_polygon(*P(-13, t + 2, 13, t + 2, 13, t - 5, -13, t - 5), fill="#1c4d32", outline="")
+            c.create_polygon(*P(-5, t + 2, 5, t + 2, 5, t - 6, -5, t - 6), fill="", outline="#f4c542", width=2)
+            c.create_line(*P(-22, t + 4, 22, t + 4), fill="#2e8b57", width=4, capstyle="round")
+            for x, y in ((0, -7), (-4, -1), (4, -1)):
+                dot(16 + x, t - 12 + y, 4, "#5fd38d")
+            c.create_line(*P(16, t - 12, 18, t - 3), fill="#5fd38d", width=2)
+        elif o == "nowruz":                     # sabzeh (sprouts with a red ribbon) and a goldfish
+            for k in range(-6, 7):
+                c.create_line(*P(k * 2.2, t, k * 3.0 + math.sin(self.t * 0.05 + k) * 1.2, t - 20 + abs(k) * 0.8),
+                              fill="#4caf50" if k % 2 else "#2f8f3f", width=2.5, capstyle="round")
+            c.create_polygon(*P(-16, t - 6, 16, t - 6, 13, t + 5, -13, t + 5), fill="#3a9fbf", outline="#22687f")
+            c.create_line(*P(-15, t - 5, 15, t - 5), fill="#d62f3c", width=4)
+            c.create_polygon(*P(0, t - 5, -8, t - 10, -8, t), fill="#d62f3c", outline="#8f1c26")
+            c.create_polygon(*P(0, t - 5, 8, t - 10, 8, t), fill="#d62f3c", outline="#8f1c26")
+            x, y = P(-f * 36, ry * 0.9)
+            c.create_oval(x - 13, y - 12, x + 13, y + 12, fill="#d8f0fa", outline="#7d9fb0", width=1.5)
+            x += math.sin(self.t * 0.06) * 3
+            c.create_polygon(x + 4, y + 1, x + 10, y - 4, x + 10, y + 6, fill="#f0662a", outline="")
+            c.create_oval(x - 6, y - 3, x + 5, y + 5, fill="#ff8a3c", outline="")
+            c.create_oval(x - 4, y - 1, x - 2, y + 1, fill=INK, outline="")
+        elif o == "easter":
+            for s in (-1, 1):
+                c.create_polygon(*P(s * 5, t + 5, s * 2, t - 16, s * 9, t - 30, s * 17, t - 16, s * 15, t + 6), fill="white",
+                                 outline=BALL_LINE, width=2, smooth=True)
+                c.create_polygon(*P(s * 8, t + 1, s * 6, t - 13, s * 9, t - 22, s * 13, t - 13, s * 12, t + 1),
+                                 fill=BLUSH, outline="", smooth=True)
+            x, y = P(-f * 31, ry * 0.95)
+            c.create_oval(x - 8, y - 11, x + 8, y + 11, fill="#a98be0", outline="#6d53a3")
+            c.create_line(x - 7, y - 2, x - 3, y + 2, x + 1, y - 2, x + 6, y + 2, fill="#ffe66d", width=2)
+        elif o == "earth":
+            c.create_line(*P(0, t + 2, 0, t - 14), fill="#3c8d4f", width=3, capstyle="round")
+            for s in (-1, 1):
+                c.create_polygon(*P(0, t - 11, s * 6, t - 23, s * 21, t - 21, s * 14, t - 9), fill="#58b368",
+                                 outline="#2f7a40", smooth=True)
+        elif o == "july4":
+            c.create_polygon(*P(-12, t + 4, 12, t + 4, 14, t - 22, -14, t - 22), fill="white", outline="#888")
+            for x in (-9, -1.5, 6):
+                c.create_polygon(*P(x, t - 2, x + 4, t - 2, x + 4.4, t - 22, x - 0.4, t - 22), fill="#c8323c", outline="")
+            c.create_polygon(*P(-13, t + 4, 13, t + 4, 13, t - 5, -13, t - 5), fill="#2f4b9b", outline="")
+            star(0, t - 1, 5, "white")
+            c.create_line(*P(-21, t + 4, 21, t + 4), fill="#2f4b9b", width=4, capstyle="round")
+        elif o == "sight":
+            s = -f
+            c.create_line(*P(s * 41, ry * 0.2, s * 41, ry + 14), fill="#8a5a3b", width=3)
+            c.create_polygon(*P(s * 41 - 14, -26, s * 41 + 14, -26, s * 41 + 14, 14, s * 41 - 14, 14), fill="white",
+                             outline="#555", width=1.5)
+            for y, size, text in ((-16, 11, "E"), (-3, 7, "F P"), (7, 5, "T O Z")):
+                x, yy = P(s * 41, y)
+                c.create_text(x, yy, text=text, font=(UI_FONT, size, "bold"), fill=INK)
+        elif o == "halloween":
+            c.create_polygon(*P(-13, t + 3, 13, t + 3, 6, t - 14, 12, t - 25, -3, t - 19), fill="#3b2a4d", outline="")
+            c.create_polygon(*P(-13, t + 3, 13, t + 3, 11, t - 3, -11, t - 3), fill="#f08a24", outline="")
+            c.create_line(*P(-24, t + 5, 24, t + 5), fill="#3b2a4d", width=5, capstyle="round")
+            x, y = P(-f * 33, ry * 0.95)
+            c.create_line(x, y - 8, x + 2, y - 13, fill="#3c8d4f", width=3)
+            for dx in (-6, 6, 0):
+                c.create_oval(x + dx - 7, y - 9, x + dx + 7, y + 10, fill="#f08a24", outline="#b8600f")
+            for dx in (-5, 5):
+                c.create_polygon(x + dx - 3, y - 1, x + dx + 3, y - 1, x + dx, y - 6, fill=INK, outline="")
+            c.create_line(x - 6, y + 4, x - 2, y + 6, x + 2, y + 4, x + 6, y + 6, fill=INK, width=2)
+        elif o == "thanksgiving":
+            for k, col in enumerate(("#8c3b1f", "#d9822b", "#e8b931", "#c8502d", "#e8b931", "#d9822b", "#8c3b1f")):
+                a = math.radians(-75 + 25 * k)
+                sx_, sy_ = math.sin(a), -math.cos(a)
+                pts = []
+                for along, side in ((18, 0), (32, -8), (45, -7), (50, 0), (45, 7), (32, 8)):
+                    pts += [sx_ * along - sy_ * side, sy_ * along + sx_ * side]
+                c.tag_lower(c.create_polygon(*P(*pts), fill=col, outline="#6b3410", smooth=True))
+            if not back:
+                c.create_polygon(*P(f * 2, ry * 0.5, f * 12, ry * 0.5, f * 8, ry * 0.78), fill="#f4a62a", outline="#a96a10")
+                c.create_polygon(*P(f * 3, ry * 0.58, -f * 2, ry * 0.95, f * 6, ry * 0.8), fill="#c8323c", outline="",
+                                 smooth=True)
+        elif o == "christmas":
+            c.create_polygon(*P(-f * 18, t + 5, -f * 13, t - 10, -f * 3, t - 21, f * 9, t - 22, f * 21, t - 13, f * 27, t - 3,
+                                f * 21, t - 6, f * 17, t - 5, f * 18, t + 5), fill="#d62f3c", outline="#8f1c26")
+            c.create_line(*P(-18, t + 5, 18, t + 5), fill="#c9d3dc", width=9, capstyle="round")
+            c.create_line(*P(-18, t + 5, 18, t + 5), fill="white", width=7, capstyle="round")
+            dot(f * 27, t - 1, 6, "white", "#c9d3dc")
 
     def draw_props(self, cx, gy, by, rx, ry):
         """Things Eyegor holds or rides, and the arms that go with them."""
@@ -2437,7 +2935,7 @@ def wait_for_single_instance(seconds):
 
 def self_test(report):
     """Run the real app for a few seconds with throwaway data and draw everything once.
-    GitHub runs this on Windows and on a Mac before each release. Returns the number of failures."""
+    GitHub runs this on Windows, a Mac and Linux before each release. Returns the number of failures."""
     global DATA_FILE, FACTS_DIR, FACTS_FILE, HISTORY_FILE, LOG_FILE, SHOW_FILE
     tmp = tempfile.mkdtemp(prefix="eyegor-test-")
     DATA_FILE, LOG_FILE = os.path.join(tmp, "data.json"), os.path.join(tmp, "errors.log")
@@ -2475,8 +2973,8 @@ def self_test(report):
         def draw_all():
             n = 0
             for look in LOOKS:
-                for outfit in OUTFITS:
-                    e.s.update(look=look, outfit=outfit)
+                for outfit in [*OUTFITS, *COSTUMES]:
+                    e.s.update(look=look, outfit=outfit, occasions=False)
                     for a in ("idle", "walk", "spin", "dance", "celebrate", "trip", "sneeze", "roll", "look",
                               "sleep", "wake", "boop", "sad", "alert", "beg", "read", "sip", "wave", "juggle",
                               "stretch", "skate"):

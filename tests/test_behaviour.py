@@ -50,5 +50,28 @@ p.s.update(look="daily", outfit="daily")
 check("surprise look is the same all day", len({p.look[0] for _ in range(20)}) == 1 and p.outfit in m.OUTFITS)
 p.s.update(look="gone", outfit="gone")
 check("unknown look falls back to classic", p.look[0] == "Classic Eyegor" and p.outfit == "none")
+from datetime import date, timedelta
+when = {}
+for k in range(366 * 2):
+    d = date(2026, 1, 1) + timedelta(days=k)
+    if m.occasion(d)[1]:
+        when.setdefault(m.occasion(d)[0], []).append(d.isoformat())
+check("holidays fall on the right days in 2026 and 2027", when == {
+    "newyear": ["2026-01-01", "2027-01-01", "2028-01-01"], "valentine": ["2026-02-14", "2027-02-14"],
+    "patrick": ["2026-03-17", "2027-03-17"],
+    "nowruz": ["2026-03-20", "2027-03-20"], "easter": ["2026-04-05", "2027-03-28"],
+    "earth": ["2026-04-22", "2027-04-22"], "july4": ["2026-07-04", "2027-07-04"],
+    "sight": ["2026-10-08", "2027-10-14"], "halloween": ["2026-10-31", "2027-10-31"],
+    "thanksgiving": ["2026-11-26", "2027-11-25"], "christmas": ["2026-12-25", "2027-12-25"]}, when)
+check("an ordinary day has no costume", m.occasion(date(2026, 8, 12)) == (None, False)
+      and m.occasion(date(2026, 12, 31))[0] == "newyear" and m.occasion(date(2026, 12, 20)) == ("christmas", False))
+p.s.update(outfit="scarf", occasions=True, day="2026-12-24", outfit_day="")
+check("dresses up around a holiday", p.outfit == "christmas")
+p.set_outfit("bow")
+check("your own choice wins that day", p.outfit == "bow")
+p.s["day"] = "2026-12-25"
+check("costume again the next day", p.outfit == "christmas")
+p.s["occasions"] = False
+check("costumes off", p.outfit == "bow")
 p.root.destroy()
 finish()

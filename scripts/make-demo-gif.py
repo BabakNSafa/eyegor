@@ -4,7 +4,7 @@ Eyegor's own draw() code paints onto its Tk canvas (window kept hidden); this sc
 the canvas shapes back and re-draws them with Pillow onto a made-up desktop and taskbar.
 Windows only (uses Segoe UI fonts). Usage:
     python scripts/make-demo-gif.py eyegor.pyw <temp folder> docs/images/eyegor-demo.gif
-It also writes eyegor-looks.png (all characters and outfits) next to the GIF.
+It also writes eyegor-looks.png (all characters and outfits) and eyegor-banner.png (eleven Eyegors for eleven occasions) next to the GIF.
 """
 import importlib.util
 import math
@@ -30,7 +30,7 @@ for name in ("frame", "sample_input", "activity_tick", "keep_on_top", "update_ti
 m.Eyegor.save = lambda self: None
 p = m.Eyegor()
 p.root.withdraw()
-p.s.update(pinned=False, research=False)
+p.s.update(pinned=False, research=False, occasions=False)
 c = p.root.nametowidget(p.c)
 SCALE_PT = float(p.root.tk.call("tk", "scaling"))     # pixels per point
 
@@ -281,6 +281,29 @@ for i, (lk, o, name) in enumerate(cells):
     ImageDraw.Draw(cell).text((CW * SS / 2, (CH - 10) * SS), name, font=label, fill=(31, 95, 135), anchor="mm")
     sheet.paste(cell, ((i % COLS) * CW * SS, (i // COLS) * CH * SS))
 sheet.resize((CW * COLS, CH * 2), Image.LANCZOS).save(os.path.join(os.path.dirname(OUT), "eyegor-looks.png"), optimize=True)
+
+# ------------------------------------------------------------------ banner: eleven occasions, January to December
+BW, BH, BAR = 1408, 220, 34
+PARTY = [("classic", "newyear", "celebrate", 44, 1), ("violet", "valentine", "wave", 40, 1),
+       ("emerald", "patrick", "dance", 40, 1), ("violet", "nowruz", "idle", 40, 1), ("hazel", "easter", "boop", 40, 1),
+       ("emerald", "earth", "sip", 40, 1), ("classic", "july4", "skate", 40, 1),
+       ("violet", "sight", "idle", 40, 1), ("cat", "halloween", "idle", 40, 1),
+       ("hazel", "thanksgiving", "idle", 40, 1), ("classic", "christmas", "wave", 40, 1)]
+label = ImageFont.truetype(os.path.join(os.environ["WINDIR"], "Fonts", "segoeuib.ttf"), 12 * SS)
+banner = Image.new("RGB", (BW * SS, BH * SS), (222, 239, 251))
+d = ImageDraw.Draw(banner)
+d.ellipse([-260 * SS, 110 * SS, 620 * SS, 420 * SS], fill=(196, 226, 205))
+d.ellipse([420 * SS, 125 * SS, 1640 * SS, 460 * SS], fill=(183, 218, 194))
+d.rectangle([0, (BH - BAR) * SS, BW * SS, BH * SS], fill=(40, 44, 52))
+for i, (lk, o, a, at, face) in enumerate(PARTY):
+    p.s.update(look=lk, outfit=o)
+    act(a)
+    p.t, p.at, p.adur, p.facing, p.blink_at = 40 + at, at, 100, face, 10 ** 6
+    p.pcx, p.pgy, p.airborne = m.W / 2, m.GROUND - (14 if a == "celebrate" else 0), a == "celebrate"
+    p.draw()
+    copy_canvas(banner, (i + 0.5) * BW / len(PARTY) - m.W / 2, BH - BAR - 2 - m.GROUND)
+    d.text(((i + 0.5) * BW / len(PARTY) * SS, (BH - BAR / 2) * SS), m.COSTUMES[o][0], font=label, fill=(235, 240, 245), anchor="mm")
+banner.resize((BW, BH), Image.LANCZOS).save(os.path.join(os.path.dirname(OUT), "eyegor-banner.png"), optimize=True)
 
 p.root.destroy()
 # one shared palette built from many frames, so small coloured bits (pin, hearts) keep their colour

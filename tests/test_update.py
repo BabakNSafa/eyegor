@@ -1,9 +1,10 @@
-"""Updater: checksum, unsafe zips, swap and rollback, in-app flow. Downloads are simulated. Windows only."""
+"""Updater: checksum, unsafe zips, swap and rollback, in-app flow. Downloads are simulated. Windows and Linux."""
 import ctypes,hashlib,json,os,shutil,sys,threading,time,urllib.error,zipfile
 from common import D,check,finish,m,new_pet
 
-if sys.platform != "win32":
-    print("NOTE skipped: Windows only")
+EXE = "Eyegor.exe" if m.IS_WIN else "Eyegor"
+if m.IS_MAC:
+    print("NOTE skipped: not written for the Mac")
     sys.exit(0)
 # 1. versions
 check("version compare", m.parse_version("1.5.0") > m.parse_version("v1.4.1") and
@@ -12,8 +13,8 @@ check("version compare", m.parse_version("1.5.0") > m.parse_version("v1.4.1") an
 # 2. live GitHub lookup (JSON only, no file download)
 try:
     info = m.fetch_latest_release()
-    check("live lookup", info["tag"].startswith("v") and info["url"].endswith("Eyegor-Windows.zip")
-          and info["digest"].startswith("sha256:"), f"{info['tag']} {info['digest'][:20]}...")
+    check("live lookup", info["tag"].startswith("v") and (info["url"] or "").endswith(m.ASSET_NAME)
+          and info["digest"].startswith("sha256:") or m.IS_LINUX and info["version"] < "1.6", f"{info['tag']} {info['digest'][:20]}...")
 except urllib.error.HTTPError as e:
     print("NOTE live lookup not checked: GitHub answered", e.code)
 except Exception as e:
@@ -28,7 +29,7 @@ def make_zip(path, members):
 def serve(path):
     m._open_url = lambda url, timeout=20: open(path, "rb")
 
-good = os.path.join(W, "good.zip"); dg = make_zip(good, {"Eyegor.exe": b"NEW", "LICENSE": b"MIT"})
+good = os.path.join(W, "good.zip"); dg = make_zip(good, {EXE: b"NEW", "LICENSE": b"MIT"})
 serve(good)
 wd = os.path.join(W, "w1"); os.makedirs(wd)
 new = m.download_update({"url": "x", "digest": dg}, wd)
@@ -42,7 +43,7 @@ for label, info, zpath in (("bad checksum refused", {"url": "x", "digest": "sha2
         m.download_update(info, wd); check(label, False)
     except RuntimeError as e:
         check(label, True, str(e))
-evil = os.path.join(W, "evil.zip"); de = make_zip(evil, {"../escape.exe": b"X", "Eyegor.exe": b"NEW"}); serve(evil)
+evil = os.path.join(W, "evil.zip"); de = make_zip(evil, {"../escape.exe": b"X", EXE: b"NEW"}); serve(evil)
 wd = os.path.join(W, "w_evil"); os.makedirs(wd)
 try:
     m.download_update({"url": "x", "digest": de}, wd); check("zip-slip refused", False)
@@ -52,7 +53,7 @@ except RuntimeError as e:
 # 3. swap in place (Popen mocked)
 launched = []
 m.subprocess.Popen = lambda *a, **k: launched.append((a, k))
-target = os.path.join(W, "app", "Eyegor.exe"); os.makedirs(os.path.dirname(target))
+target = os.path.join(W, "app", EXE); os.makedirs(os.path.dirname(target))
 open(target, "wb").write(b"OLD")
 m.install_update(new, target)
 check("swap: new in place", open(target, "rb").read() == b"NEW")
@@ -75,11 +76,18 @@ except OSError:
 m.shutil.copy2 = real_copy
 
 # 4. single instance wait after update
-k32 = ctypes.windll.kernel32
-h = k32.CreateMutexW(None, False, m.MUTEX_NAME)
+if m.IS_WIN:
+    k32 = ctypes.windll.kernel32
+    h = k32.CreateMutexW(None, False, m.MUTEX_NAME)
+    let_go = lambda: k32.CloseHandle(h)
+else:
+    import fcntl
+    h = open(os.path.join(m.DATA_DIR, "eyegor.lock"), "w")
+    fcntl.flock(h, fcntl.LOCK_EX)
+    let_go = h.close
 t0 = time.time(); r = m.wait_for_single_instance(1.2)
 check("waits while old copy runs", r is False and time.time() - t0 >= 1.2)
-threading.Timer(0.6, lambda: k32.CloseHandle(h)).start()
+threading.Timer(0.6, let_go).start()
 r = m.wait_for_single_instance(5); m.release_instance()
 check("starts once old copy exits", r is True)
 

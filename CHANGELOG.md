@@ -3,12 +3,14 @@
 Full release notes for each version are in [`release-notes/`](release-notes/).
 
 ## 1.6.0 (2026-12-26)
-- Hides during presentations, full-screen video and games (Windows); "Hide for a while" for screen sharing.
-- Works on several monitors (Windows): drag Eyegor to any screen, or let it follow you.
+- Linux version (64-bit Intel/AMD), with one-line install and updates from inside the app.
+- Hides during presentations, full-screen video and games (Windows, Linux); "Hide for a while" for screen sharing.
+- Works on several monitors (Windows, Linux): drag Eyegor to any screen, or let it follow you.
+- Holiday costumes for eleven occasions, worn by itself on the right days (can be turned off).
 - 8 characters, 6 outfits and new animations: reading, drinking, waving, stretching, juggling, skateboarding.
 - "My log": a permanent daily log of water and walks that updates don't reset.
 - "Report a problem" and a local error log. One failed drawing no longer freezes Eyegor.
-- Automatic tests on Windows and Mac before every release; downloads carry a GitHub build record.
+- Automatic tests on Windows, Mac and Linux before every release; downloads carry a GitHub build record.
 
 ## 1.5.2 (not published; included in 1.6.0)
 - No more approving papers one by one: new papers are added right away.

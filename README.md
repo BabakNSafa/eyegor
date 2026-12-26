@@ -6,12 +6,12 @@
 <p align="center"><b>The walking-eyeball break buddy</b><br>Made by <b>Babak Safa</b> (Safa Lab)<br><sub>AI assistance: Claude Opus 5.5 and 5.6</sub></p>
 
 <p align="center">
-  <img src="assets/eyegor-icon.png" alt="Eyegor, a cartoon eyeball with legs and red sneakers" width="120">
+  <img src="docs/images/eyegor-banner.png" alt="Eleven Eyegors dressed for New Year, Valentine's Day, St. Patrick's Day, Nowruz, Easter, Earth Day, Independence Day, World Sight Day, Halloween, Thanksgiving and Christmas" width="100%">
 </p>
 
-Eyegor is a small desktop pet for Windows and macOS. It's a cartoon eyeball with legs that strolls along your taskbar and reminds you to **drink water** and **get up and walk** when you've been working too hard. It also shares short, sourced **research findings** about eyes, screens, water and breaks.
+Eyegor is a small desktop pet for Windows, macOS and Linux. It's a cartoon eyeball with legs that strolls along your taskbar and reminds you to **drink water** and **get up and walk** when you've been working too hard. It also shares short, sourced **research findings** about eyes, screens, water and breaks.
 
-It's calm most of the time, with the occasional silly moment: it dances, spins, trips, sneezes and naps when you're away. Double-click it and it stays put. It hides during presentations and full-screen video (Windows).
+It's calm most of the time, with the occasional silly moment: it dances, spins, trips, sneezes and naps when you're away. Double-click it and it stays put. It hides during presentations and full-screen video (Windows and Linux).
 
 <p align="center">
   <img src="docs/images/eyegor-demo.gif" alt="Demo: Eyegor walks on the taskbar, shows a water reminder, celebrates when clicked, gets pinned with a double-click, dances, is set free with one click, reads a research finding, and juggles as different characters" width="720">
@@ -30,12 +30,12 @@ It's calm most of the time, with the occasional silly moment: it dances, spins, 
 irm https://raw.githubusercontent.com/BabakNSafa/eyegor/main/scripts/get-eyegor.ps1 | iex
 ```
 
-**macOS (Apple Silicon, early version):** open Terminal and paste:
+**macOS (Apple Silicon) or Linux (64-bit Intel/AMD), early versions:** open a terminal and paste:
 ```sh
 curl -fsSL https://raw.githubusercontent.com/BabakNSafa/eyegor/main/scripts/get-eyegor.sh | sh
 ```
 
-Each command downloads the latest release from GitHub, checks it against the SHA-256 checksum GitHub publishes, and asks where to install. On Windows it also asks about the Start menu and starting at login. You can read the scripts first: [`get-eyegor.ps1`](scripts/get-eyegor.ps1), [`get-eyegor.sh`](scripts/get-eyegor.sh).
+Each command downloads the latest release from GitHub, checks it against the SHA-256 checksum GitHub publishes, and asks where to install. On Windows it also asks about the Start menu and starting at login, and on Linux about the applications menu. You can read the scripts first: [`get-eyegor.ps1`](scripts/get-eyegor.ps1), [`get-eyegor.sh`](scripts/get-eyegor.sh).
 
 ## Download and install by hand
 
@@ -68,7 +68,19 @@ You can turn "start at login" on or off any time from inside the app: **right-cl
 2. The app isn't signed by Apple, so the first time, **Control-click Eyegor.app → Open → Open**.
 3. To have Eyegor start at login, right-click (Control-click) Eyegor and choose **Settings → Start Eyegor at login**.
 
-> Every release runs automatic tests on a Mac at GitHub, but **no person has used it on their own Mac yet**. Two things are Windows-only: hiding by itself during full screen, and using several monitors. Please report anything odd (see [Contributing](#contributing)).
+> Every release runs automatic tests on a Mac at GitHub, but **no person has used it on their own Mac yet**. Hiding by itself during full screen and using several monitors don't work on the Mac. Please report anything odd (see [Contributing](#contributing)).
+
+### Linux (64-bit Intel/AMD)
+1. Download `Eyegor-Linux.zip` and unzip it wherever you like.
+2. In that folder, run:
+   ```sh
+   chmod +x Eyegor && ./Eyegor
+   ```
+3. To have Eyegor start at login, right-click it and choose **Settings → Start Eyegor at login**.
+
+It's built on Ubuntu 22.04, so it needs a system of about that age or newer. On other computers, such as ARM, run it [from source](#building-from-source).
+
+> **Desktops:** Eyegor works best on X11, and on GNOME with Wayland. Other Wayland desktops, such as KDE, don't tell Eyegor when you last typed, so it may think you're away. Under Wayland it also can't see every full-screen app, so use **Hide for a while** before presenting. Every release runs automatic tests on Linux at GitHub, but **no person has used it on their own Linux desktop yet**.
 
 ---
 
@@ -93,8 +105,9 @@ Everything is explained in the **[User guide](docs/USER_GUIDE.md)**, and inside 
 - **Where I walk:** only on the taskbar (default), or anywhere on the desktop.
 - **My log** (right-click, not in Settings): your glasses and walks for the last 14 days, and totals. The log is permanent.
 - **My look** and **What I wear:** 8 characters and 6 outfits, or a surprise every day.
-- **Which screen** (Windows, with more than one monitor): the one you drag Eyegor to (default), or the one you're using.
-- **Hide during presentations and full screen** (Windows, on by default): Eyegor disappears during PowerPoint slide shows, full-screen video and games, and saves its reminders for afterwards.
+- **Dress up for holidays** (on by default): Eyegor puts on a costume around the eleven occasions in the banner above. If you pick an outfit yourself, it keeps that for the day.
+- **Which screen** (Windows and Linux, with more than one monitor): the one you drag Eyegor to (default), or the one you're using.
+- **Hide during presentations and full screen** (Windows and Linux, on by default): Eyegor disappears during PowerPoint slide shows, full-screen video and games, and saves its reminders for afterwards.
 - **How much I talk:** Quiet, Normal or Chatty.
 - **Share research findings**, **20-20-20 eye-break nudges**, **Remind me sooner when I work intensely**.
 - **Start Eyegor with Windows / at login**, and **Reset today's counts**.
@@ -129,12 +142,13 @@ Eyegor is a friendly nudge, **not medical advice**.
 
 ## Privacy
 
-- Eyegor only asks the operating system **when** the keyboard or mouse was last used (Windows: `GetLastInputInfo`, macOS: `CGEventSourceSecondsSinceLastEventType`). It never sees **what** you type or anything on your screen. To know when to hide (Windows), it checks whether the window in front fills the screen or a slide show is running. It doesn't read window titles or contents, and nothing about this is saved or sent.
+- Eyegor only asks the operating system **when** the keyboard or mouse was last used (Windows: `GetLastInputInfo`, macOS: `CGEventSourceSecondsSinceLastEventType`, Linux: `XScreenSaverQueryInfo` or GNOME's idle monitor). It never sees **what** you type or anything on your screen. To know when to hide (Windows and Linux), it checks whether the window in front fills the screen or a slide show is running. It doesn't read window titles or contents, and nothing about this is saved or sent.
 - It sends nothing about you over the network. It contacts GitHub only to check for updates (at most once a day, or never if you choose) and to download an update. It contacts PubMed when you search and about once a week to check for retractions and corrections, and sends only fixed search terms and paper IDs. Turn off **Share research findings** to stop the weekly check. Clicking a source link opens the DOI in your browser.
 - If something goes wrong, the error is saved in `eyegor_errors.log` next to your settings. It's never sent. **Report a problem** opens a GitHub form with only Eyegor's and your system's version filled in, and nothing is sent until you submit it.
 - Your settings and counts stay on your computer:
   - Windows: `eyegor_data.json` next to `Eyegor.exe`.
   - macOS: `~/Library/Application Support/Eyegor/`.
+  - Linux: `~/.local/share/Eyegor/`.
 - Your water and walk log is `Documents/Eyegor/eyegor_log.csv`, one row per day. Updating or reinstalling Eyegor doesn't touch it.
 - Research facts are in `Documents/Eyegor/eyegor_facts.json`.
 
@@ -154,14 +168,20 @@ pythonw eyegor.pyw
 # macOS: build dist/Eyegor.app
 sh scripts/build-mac.sh
 ```
+```sh
+# Linux: run without building (Debian/Ubuntu: sudo apt install python3-tk)
+python3 eyegor.pyw
+# Linux: build dist/Eyegor
+sh scripts/build-linux.sh
+```
 
-GitHub Actions tests and builds both apps on every push to `main`. Pushing a tag such as `v1.4` also publishes a Release.
+GitHub Actions tests and builds all three apps on every push to `main`. Pushing a tag such as `v1.4` also publishes a Release.
 
 ---
 
 ## Contributing
 
-Use **right-click → Report a problem** or [open an issue](https://github.com/BabakNSafa/eyegor/issues/new/choose) for bugs and ideas (Mac testers especially welcome!), or make a branch and open a pull request. Run `python tests/run_all.py` before you send it.
+Use **right-click → Report a problem** or [open an issue](https://github.com/BabakNSafa/eyegor/issues/new/choose) for bugs and ideas (Mac and Linux testers especially welcome!), or make a branch and open a pull request. Run `python tests/run_all.py` before you send it.
 
 ## Credits
 

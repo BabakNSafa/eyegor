@@ -1,5 +1,6 @@
 """The permanent water and walk log: new days, updates, new installs, hand edits, a locked file."""
 import os
+import time
 from datetime import date, timedelta
 from common import check, finish, m, new_pet
 
@@ -8,6 +9,11 @@ m.json.dump({"day": yesterday, "water_today": 5, "walks_today": 2, "log": {yeste
 
 
 def rows():
+    for _ in range(40):                         # give a file briefly held by Windows time to be written
+        if not p.log_waiting:
+            break
+        time.sleep(0.05)
+        p.log_today()
     return open(m.HISTORY_FILE, encoding="utf-8").read().splitlines()
 
 
@@ -34,9 +40,14 @@ def locked(a, b):
 
 
 m.os.replace = locked; p.ack("water"); m.os.replace = real
-check("file locked: nothing lost", p.s["water_today"] == 5 and p.s["log"][today] == [5, 1])
-p.ack("walk")
-check("written once the file is free", f"{today},5,2" in rows(), rows())
+check("file locked: nothing lost", p.log_waiting and p.s["water_today"] == 5 and p.s["log"][today] == [5, 1])
+p.s["walks_today"] += 1
+end = time.time() + 10
+while p.log_waiting and time.time() < end:      # Windows itself may hold the file for a moment
+    p.next_reload = 0
+    p.root.update()
+    time.sleep(0.05)
+check("written by itself once the file is free", f"{today},5,2" in rows() and not p.log_waiting, rows())
 p.open_log(); p.root.update()
 check("log window opens", p.log_win.winfo_exists())
 p.root.destroy()

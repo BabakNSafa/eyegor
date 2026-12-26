@@ -1,9 +1,9 @@
 name: Build Eyegor
 
-# Builds the Windows .exe and the macOS .app.
-# - Every push to main: builds both and keeps them as workflow artifacts.
-# - Runs the tests, then the built app itself (--self-test), on Windows and on a Mac.
-# - Pushing a tag like v1.4: also publishes them on a GitHub Release, only if both passed.
+# Builds the Windows .exe, the macOS .app and the Linux program.
+# - Every push to main: builds all three and keeps them as workflow artifacts.
+# - Runs the tests, then the built app itself (--self-test), on Windows, a Mac and Linux.
+# - Pushing a tag like v1.4: also publishes them on a GitHub Release, only if all passed.
 on:
   push:
     branches: [main]
@@ -25,6 +25,8 @@ jobs:
             artifact: Eyegor-Windows
           - os: macos-latest          # Apple Silicon (M1 and newer)
             artifact: Eyegor-macOS
+          - os: ubuntu-22.04          # an older system, so the program also runs on newer ones
+            artifact: Eyegor-Linux
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -32,6 +34,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
+      - name: Install a virtual screen for the tests
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q xvfb openbox libtk8.6 libxss1 libxrandr2 fonts-dejavu-core
+          echo "EYEGOR_XVFB=1" >> "$GITHUB_ENV"
 
       - name: Install build tools
         run: python -m pip install pyinstaller pillow certifi
@@ -62,6 +71,23 @@ jobs:
             --icon assets/eyegor-icon.png --add-data "assets:assets" \
             --osx-bundle-identifier org.safalab.eyegor eyegor.pyw
           ditto -c -k --keepParent dist/Eyegor.app Eyegor-macOS.zip
+
+      - name: Build Linux program
+        if: runner.os == 'Linux'
+        run: |
+          python -m PyInstaller --noconfirm --onefile --name Eyegor --add-data "assets:assets" eyegor.pyw
+          cp LICENSE assets/eyegor-icon.png dist/
+          (cd dist && zip -q ../Eyegor-Linux.zip Eyegor LICENSE eyegor-icon.png)
+
+      - name: Run the built Linux program
+        if: runner.os == 'Linux'
+        run: |
+          code=0
+          timeout 180 xvfb-run -a -s "-screen 0 1280x800x24" sh -c \
+            'openbox >/dev/null 2>&1 & sleep 1; exec dist/Eyegor --self-test self-test.txt' || code=$?
+          cat self-test.txt || true
+          echo "::notice title=Built program on Linux::exit $code%0A$(awk '{printf "%s%%0A", $0}' self-test.txt 2>/dev/null)"
+          exit $code
 
       - name: Run the built Windows app
         if: runner.os == 'Windows'

@@ -17,8 +17,10 @@ D = tempfile.mkdtemp(prefix="eyegor-test-")
 m.DATA_FILE, m.LOG_FILE, m.SHOW_FILE = (os.path.join(D, n) for n in ("data.json", "errors.log", "show"))
 m.FACTS_DIR = os.path.join(D, "facts")
 m.FACTS_FILE = os.path.join(m.FACTS_DIR, "eyegor_facts.json")
+m.DATA_DIR = D                                 # the Mac and Linux lock file lives here
 m.HISTORY_FILE = os.path.join(m.FACTS_DIR, "eyegor_log.csv")
 m.MUTEX_NAME = "Local\\EyegorDesktopPetTest"
+m.DEFAULTS["occasions"] = False                # results must not depend on today's date
 m.set_startup = lambda on: True
 real_busy = m.screen_is_busy
 m.screen_is_busy = lambda full: False           # so a full-screen window here doesn't change the results
