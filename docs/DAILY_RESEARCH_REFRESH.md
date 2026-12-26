@@ -9,7 +9,7 @@ On first run, Eyegor writes its built-in findings there. Eyegor checks the file 
 
 ## How new findings arrive
 
-A scheduled Claude task (Claude desktop app → *Scheduled tasks* → **Eyegor daily research refresh**) runs once a day:
+This is **optional**. Without it, Eyegor uses the findings it ships with. If you use Claude with a PubMed connector, you can set up a daily scheduled task (for example in the Claude desktop app under *Scheduled*) using the instructions in [`scripts/daily-research-refresh-prompt.md`](../scripts/daily-research-refresh-prompt.md). Each run:
 
 1. It searches PubMed for recent studies on screens and eyes, hydration and cognition, and breaks and walking.
 2. It skips any DOI that's already in the file, whatever its status.
@@ -17,7 +17,7 @@ A scheduled Claude task (Claude desktop app → *Scheduled tasks* → **Eyegor d
 4. It writes **at most 2** new findings per day as `"status": "pending"`, each with a one-line summary of the abstract, the citation, DOI, PMID and a note of what was checked.
 5. It never approves anything and never changes existing entries.
 
-The task only runs while the Claude desktop app is open and the computer is awake. If the app is closed, the task runs the next time it opens.
+A scheduled task usually only runs while the Claude app is open and the computer is awake. You can also run the same steps by hand whenever you like.
 
 ## You decide what Eyegor says
 

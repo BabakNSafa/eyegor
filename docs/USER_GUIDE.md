@@ -54,17 +54,19 @@ All settings are menus: click an option to choose it. Your choices are saved rig
 | Share research findings | on / off | on |
 | 20-20-20 eye-break nudges | on / off | off |
 | Remind me sooner when I work intensely | on / off | on |
-| Start Eyegor with Windows / at login | on / off | on after installing |
+| Start Eyegor with Windows / at login | on / off | off (unless you chose it in the installer) |
 | Reset today's water and walk counts | — | — |
 
 ## Where things are stored
 
 | What | Windows | macOS |
 |---|---|---|
-| App | `%LOCALAPPDATA%\Programs\Eyegor\Eyegor.exe` | `/Applications/Eyegor.app` |
-| Settings and today's counts | `eyegor_data.json` next to the app | `~/Library/Application Support/Eyegor/` |
-| Research facts | `Documents\Eyegor\eyegor_facts.json` | `~/Documents/Eyegor/eyegor_facts.json` |
-| Start at login | Startup folder shortcut `Eyegor.lnk` | `~/Library/LaunchAgents/org.safalab.eyegor.plist` |
+| App | Wherever you chose (the installer suggests your per-user apps folder), or wherever you unzipped it | Wherever you put `Eyegor.app`, usually *Applications* |
+| Settings and today's counts | `eyegor_data.json` next to `Eyegor.exe` | `Library/Application Support/Eyegor/` in your home folder |
+| Research facts | `Eyegor\eyegor_facts.json` in your Documents folder | `Documents/Eyegor/eyegor_facts.json` in your home folder |
+| Start at login (only if you turn it on) | an `Eyegor.lnk` shortcut in your Startup folder | `Library/LaunchAgents/org.safalab.eyegor.plist` in your home folder |
+
+The exact folders on your computer are shown in the app under **right-click → About Eyegor → Privacy**.
 
 ## Troubleshooting
 

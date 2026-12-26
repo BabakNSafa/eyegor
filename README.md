@@ -3,7 +3,7 @@
 </p>
 
 <h1 align="center">Eyegor</h1>
-<p align="center"><b>The walking-eyeball break buddy</b><br>Made by <b>Safa Lab</b></p>
+<p align="center"><b>The walking-eyeball break buddy</b><br>Made by <b>Babak Safa</b> (Safa Lab) with AI assistance from <b>Claude Opus 5.5</b></p>
 
 <p align="center">
   <img src="assets/eyegor-icon.png" alt="Eyegor, a cartoon eyeball with legs and red sneakers" width="120">
@@ -20,13 +20,21 @@ It's calm most of the time, with the occasional silly moment: it dances, spins, 
 Download the latest build from this repository's **Releases** page. You can also open the **Actions** tab, pick the latest successful run and download it under *Artifacts*.
 
 ### Windows
-1. Download `Eyegor-Windows.zip` and unzip it.
-2. Right-click `install-windows.ps1` and choose **Run with PowerShell**. Or run:
+1. Download `Eyegor-Windows.zip` and unzip it wherever you like.
+2. **Option A: just run it.** Double-click `Eyegor.exe`. Nothing is installed, and you can keep the folder anywhere.
+3. **Option B: install it.** Right-click `install-windows.ps1` and choose **Run with PowerShell**, or run:
    ```powershell
    powershell -NoProfile -ExecutionPolicy Bypass -File .\install-windows.ps1
    ```
-   This copies Eyegor to `%LOCALAPPDATA%\Programs\Eyegor`, adds it to the Start menu and makes it start when you log in.
-3. To remove it, run `uninstall-windows.ps1`.
+   The installer asks you three things:
+   - **Where to install.** Press Enter for your per-user apps folder, or type any folder.
+   - **Whether to add a Start-menu entry** (default: yes).
+   - **Whether to start Eyegor when you log in** (default: no).
+
+   You can also pass your answers, e.g. `-InstallDir "D:\Apps\Eyegor" -StartMenu yes -StartAtLogin no`.
+4. To remove it, run `uninstall-windows.ps1`. It finds the install folder from the shortcuts, or you can pass `-InstallDir`.
+
+You can turn "start at login" on or off any time from inside the app: **right-click → Settings → Start Eyegor with Windows**.
 
 > Windows SmartScreen or antivirus software may warn about an unsigned app. Choose *More info → Run anyway*, or ask IT to allow it.
 
@@ -112,7 +120,7 @@ Lab members: open an Issue for bugs or ideas (Mac testers especially welcome!), 
 
 ## Credits
 
-**Made by Safa Lab.** Eyegor was designed and coded with help from Claude (Anthropic's AI assistant). The research summaries were drafted with AI assistance and checked against PubMed, and a lab member reviews them before they're shared. The logo shows the lab's own iris images.
+**Made by Babak Safa (Safa Lab), with AI assistance from Claude Opus 5.5 (Anthropic).** The research summaries were drafted with AI assistance and checked against PubMed, and a lab member reviews them before they're shared. The logo shows the lab's own iris images.
 
 ## License
 
