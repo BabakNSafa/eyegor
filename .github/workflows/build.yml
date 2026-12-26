@@ -3,15 +3,14 @@ name: Build Eyegor
 # Builds the Windows .exe, the macOS .app and the Linux program.
 # - Every push to main: builds all three and keeps them as workflow artifacts.
 # - Runs the tests, then the built app itself (--self-test), on Windows, a Mac and Linux.
-# - Pushing a tag like v1.4: also publishes them on a GitHub Release, only if all passed.
+# - publish.yml turns the builds of a tagged commit into a GitHub Release.
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
   id-token: write        # these two let GitHub sign a statement of where each download was built
   attestations: write
 
@@ -110,7 +109,7 @@ jobs:
           exit $code
 
       - name: Record where the download was built
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.ref == 'refs/heads/main'
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: ${{ matrix.artifact }}.zip
@@ -119,30 +118,3 @@ jobs:
         with:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.artifact }}.zip
-
-  release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          path: out
-          merge-multiple: true
-      - name: Pick release notes
-        id: notes
-        shell: bash
-        run: |
-          # Use release-notes/<tag>.md when it exists, otherwise let GitHub list the changes.
-          if [ -f "release-notes/${GITHUB_REF_NAME}.md" ]; then
-            echo "body=release-notes/${GITHUB_REF_NAME}.md" >> "$GITHUB_OUTPUT"
-            echo "generate=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "generate=true" >> "$GITHUB_OUTPUT"
-          fi
-      - uses: softprops/action-gh-release@v2
-        with:
-          files: out/*.zip
-          body_path: ${{ steps.notes.outputs.body }}
-          generate_release_notes: ${{ steps.notes.outputs.generate }}

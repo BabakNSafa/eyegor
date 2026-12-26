@@ -10,7 +10,8 @@ assets/                     icons and the Safa Lab logo (bundled into the app)
 scripts/                    build, install and uninstall scripts; daily refresh prompt
 docs/                       user guide, research list, refresh docs
 tests/                      automatic tests (python tests/run_all.py)
-.github/workflows/build.yml CI: tests and builds the Windows, macOS and Linux apps, releases on tags
+.github/workflows/build.yml CI: tests and builds the Windows, macOS and Linux apps
+.github/workflows/publish.yml publishes a tagged version from those builds
 ```
 
 ## Run from source
@@ -23,17 +24,13 @@ tests/                      automatic tests (python tests/run_all.py)
 - Windows: `.\scripts\build-windows.ps1` builds `dist\Eyegor.exe`. Then run `.\scripts\install-windows.ps1` to install it.
 - macOS: `sh scripts/build-mac.sh` builds `dist/Eyegor.app`.
 - Linux: `sh scripts/build-linux.sh` builds `dist/Eyegor`.
-- CI: every push to `main` builds both (see *Actions → artifacts*). Pushing a tag `vX.Y` also publishes a Release:
-  ```sh
-  git tag v1.4 && git push origin v1.4
-  ```
-  On a private repository, macOS runner minutes count 10× against the GitHub Actions quota.
+- CI: every push to `main` tests and builds all three apps (see *Actions → artifacts*).
 
 ## Tests
 
 - `python tests/run_all.py` runs everything at the same time, in under a minute. It uses throwaway settings and a fake PubMed, so your own Eyegor isn't touched. `test_look.py` also needs Pillow.
 - `Eyegor --self-test report.txt` (or `python eyegor.pyw --self-test report.txt`) runs the real app for a few seconds and draws every character, outfit and action.
-- GitHub runs both on Windows, a Mac and Linux for every push. On Linux each test gets its own virtual screen (`EYEGOR_XVFB=1`). A release is only published if all pass. Results appear as notes on the run's page.
+- GitHub runs both on Windows, a Mac and Linux for every push. On Linux each test gets its own virtual screen (`EYEGOR_XVFB=1`). A download is only published if it passed. Results appear as notes on the run's page.
 - Several monitors are tested with simulated screens.
 
 ## How it works
@@ -61,8 +58,13 @@ tests/                      automatic tests (python tests/run_all.py)
 
 1. Bump `VERSION` in `eyegor.pyw` and add a line to `CHANGELOG.md`.
 2. Write the release notes in `release-notes/vX.Y.Z.md`. The workflow uses that file as the GitHub Release text. Eyegor's updater shows it before installing.
-3. Commit, then push a tag: `git tag -a vX.Y.Z -m "Eyegor X.Y.Z"` and `git push origin vX.Y.Z`.
-   GitHub Actions builds both apps and publishes the Release. Installed copies on 1.5.0 or later will find it.
+3. Commit and push to `main`. `build.yml` tests and builds all three apps.
+4. Tag the same commit: `git tag -a vX.Y.Z -m "Eyegor X.Y.Z"` and `git push origin vX.Y.Z`. `publish.yml` publishes the
+   builds from step 3 without building again: Windows and Linux as soon as they have passed, and the Mac download when
+   its build is done. Installed copies on 1.5.0 or later will find the new version.
+
+If GitHub had no free Mac, re-run the failed Mac job on the *Actions* page. If the publish run has already ended, run
+**Publish release** again for that tag.
 
 ## Code signing
 

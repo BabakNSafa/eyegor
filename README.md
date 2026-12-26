@@ -175,7 +175,7 @@ python3 eyegor.pyw
 sh scripts/build-linux.sh
 ```
 
-GitHub Actions tests and builds all three apps on every push to `main`. Pushing a tag such as `v1.4` also publishes a Release.
+GitHub Actions tests and builds all three apps on every push to `main`. Pushing a version tag publishes those builds as a Release.
 
 ---
 

@@ -1,0 +1,98 @@
+name: Publish release
+
+# Publishes a version from the builds that already passed for the same commit, so nothing is built twice.
+# The Windows and Linux downloads go out as soon as they are ready. The Mac download is added when its
+# build is done, because GitHub sometimes has no free Mac for a long time.
+#
+# Runs when a tag like v1.6.0 is pushed. To run it again for an existing tag, use "Run workflow" on the
+# Actions page, or push a tag like publish-v1.6.0.
+on:
+  push:
+    tags: ["v*", "publish-v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing version tag, for example v1.6.0"
+        required: true
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      WANTED: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Publish Windows and Linux, then add the Mac
+        run: |
+          set -eu
+          TAG=${WANTED#publish-}
+          case "$TAG" in v[0-9]*) ;; *) echo "::error::$TAG is not a version tag"; exit 1 ;; esac
+          SHA=$(git rev-parse "refs/tags/$TAG^{commit}")
+          mkdir -p out
+
+          # get NAME: download NAME.zip from the newest build of this commit whose NAME job passed.
+          # Returns 0 when downloaded, 1 when a build is still going, 2 when every build has failed.
+          get() {
+            [ -f "out/$1.zip" ] && return 0
+            waiting=2
+            for run in $(gh api "repos/$GH_REPO/actions/runs?head_sha=$SHA&event=push&per_page=50" \
+                         --jq '.workflow_runs[] | select(.path | startswith(".github/workflows/build.yml")) | .id'); do
+              state=$(gh api "repos/$GH_REPO/actions/runs/$run/jobs" \
+                      --jq ".jobs[] | select(.name | contains(\"$1)\")) | .status + \" \" + (.conclusion // \"\")")
+              case "$state" in
+                "completed success") gh run download "$run" -n "$1" -D out && [ -f "out/$1.zip" ] && return 0 ;;
+                completed*) ;;
+                *) waiting=1 ;;
+              esac
+            done
+            return $waiting
+          }
+
+          # wait_for NAME MINUTES
+          wait_for() {
+            end=$(( $(date +%s) + $2 * 60 ))
+            while :; do
+              code=0; get "$1" || code=$?
+              [ $code -eq 0 ] && return 0
+              [ "$(date +%s)" -lt $end ] || return 1
+              # right after a push the build may not be listed yet, so give a "failed" answer five minutes
+              if [ $code -eq 2 ] && [ $SECONDS -gt 300 ]; then return 1; fi
+              sleep 30
+            done
+          }
+
+          for name in Eyegor-Windows Eyegor-Linux; do
+            wait_for $name 40 || { echo "::error::$name has no build that passed for $TAG. Push the commit to main first."; exit 1; }
+          done
+          files="out/Eyegor-Windows.zip out/Eyegor-Linux.zip"
+          if get Eyegor-macOS; then files="$files out/Eyegor-macOS.zip"; fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" $files --clobber
+          elif [ -n "$(git ls-tree "$SHA" "release-notes/$TAG.md")" ]; then
+            git show "$SHA:release-notes/$TAG.md" > notes.md
+            gh release create "$TAG" $files --verify-tag --title "$TAG" --notes-file notes.md
+          else
+            gh release create "$TAG" $files --verify-tag --title "$TAG" --generate-notes
+          fi
+          echo "::notice title=Published::$TAG with $files"
+
+          if [ ! -f out/Eyegor-macOS.zip ]; then
+            echo "Waiting for the Mac build..."
+            if wait_for Eyegor-macOS 300; then
+              gh release upload "$TAG" out/Eyegor-macOS.zip --clobber
+              echo "::notice title=Mac download added::$TAG"
+            else
+              echo "::error::No Mac build passed for $TAG. Re-run the failed Mac job, then run this again for $TAG."
+              exit 1
+            fi
+          fi
