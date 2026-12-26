@@ -9,3 +9,5 @@ __pycache__/
 eyegor_data.json
 eyegor.lock
 .venv-build/
+eyegor_errors.log*
+eyegor.show

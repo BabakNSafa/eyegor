@@ -4,6 +4,7 @@ Eyegor's own draw() code paints onto its Tk canvas (window kept hidden); this sc
 the canvas shapes back and re-draws them with Pillow onto a made-up desktop and taskbar.
 Windows only (uses Segoe UI fonts). Usage:
     python scripts/make-demo-gif.py eyegor.pyw <temp folder> docs/images/eyegor-demo.gif
+It also writes eyegor-looks.png (all characters and outfits) next to the GIF.
 """
 import importlib.util
 import math
@@ -24,7 +25,7 @@ m.FACTS_DIR = os.path.join(SCRATCH, "giffacts")
 m.FACTS_FILE = os.path.join(m.FACTS_DIR, "eyegor_facts.json")
 m.set_startup = lambda on: True
 m.remove_old_copy = lambda: None
-for name in ("frame", "sample_input", "activity_tick", "keep_on_top", "update_tick"):
+for name in ("frame", "sample_input", "activity_tick", "keep_on_top", "update_tick", "research_tick", "screen_tick"):
     setattr(m.Eyegor, name, lambda self: None)       # we drive everything by hand
 m.Eyegor.save = lambda self: None
 p = m.Eyegor()
@@ -101,12 +102,14 @@ def copy_canvas(img, ox, oy):
         kind = c.type(item)
         co = c.coords(item)
         opt = lambda k: c.itemcget(item, k)
-        if kind in ("oval", "arc", "polygon", "line"):
+        if kind in ("oval", "rectangle", "arc", "polygon", "line"):
             width = float(opt("width") or 1) * SS
         if kind == "oval":
             x1, y1 = T(co[0], co[1]); x2, y2 = T(co[2], co[3])
             d.ellipse([x1, y1, x2, y2], fill=opt("fill") or None, outline=opt("outline") or None,
                       width=max(1, round(width)) if opt("outline") else 0)
+        elif kind == "rectangle":
+            d.rectangle([*T(co[0], co[1]), *T(co[2], co[3])], fill=opt("fill") or None)
         elif kind == "arc":
             x1, y1 = T(co[0], co[1]); x2, y2 = T(co[2], co[3])
             st, ex = float(opt("start")), float(opt("extent"))
@@ -161,7 +164,7 @@ def caption(img, text):
     d = ImageDraw.Draw(img)
     f = ImageFont.truetype(os.path.join(os.environ["WINDIR"], "Fonts", "segoeuib.ttf"), 15 * SS)
     w = d.textlength(text, font=f)
-    x, y = 14 * SS, 12 * SS
+    x, y = 14 * SS, (DH - TASKBAR + 5) * SS         # on the taskbar, clear of the speech bubble
     d.rounded_rectangle([x, y, x + w + 24 * SS, y + 30 * SS], radius=15 * SS, fill=(255, 255, 255),
                         outline=(63, 167, 214), width=2 * SS)
     d.text((x + 12 * SS, y + 15 * SS), text, font=f, fill=(31, 95, 135), anchor="lm")
@@ -231,7 +234,7 @@ for i in range(66):
     shot("It reminds you to drink water and walk")
 for i in range(10):
     shot("Click Eyegor = done", (x + 6, GROUND_Y - 60, 1, i / 10))
-p.reminder = None; act("celebrate"); say("Yay! Glass #1 today!")
+p.reminder = None; act("sip"); p.adur = 72; say("Yay! Glass #1 today!")
 for i in range(36):
     shot("Click Eyegor = done", (x + 6, GROUND_Y - 60) if i < 10 else None)
 p.bubble = ""; act("idle")
@@ -250,10 +253,40 @@ p.s["pinned"] = False; act("boop"); say("Free to wander!")
 for i in range(26):
     shot("One click = free again", (x + 6, GROUND_Y - 60) if i < 10 else None)
 
+fact = min(m.SEED_FACTS, key=lambda f: len(f["text"]))
+p.s["outfit"] = "glasses"; p.bubble = ""; act("read"); say("Research says: " + fact["text"] + "\n(" + fact["cite"] + ")")
+for _ in range(56):
+    shot("It reads up on the research")
+p.bubble = ""; act("juggle")
+for lk, o, name in (("cat", "bow", "Cat eye"), ("robot", "tophat", "Robot"), ("violet", "grad", "Violet")):
+    p.s.update(look=lk, outfit=o)
+    for _ in range(16):
+        shot("8 characters, 6 outfits: " + name)
+p.s.update(look="classic", outfit="none")
+
+# ------------------------------------------------------------------ picture of every look
+CW, CH = 120, 130
+cells = [(k, "none", v[0]) for k, v in m.LOOKS.items()] + \
+        [("classic", k, v) for k, v in m.OUTFITS.items() if k != "none"]
+COLS = 7
+sheet = Image.new("RGB", (CW * COLS * SS, CH * 2 * SS), (222, 239, 251))
+label = ImageFont.truetype(os.path.join(os.environ["WINDIR"], "Fonts", "segoeui.ttf"), 12 * SS)
+p.bubble, p.reminder, z = "", None, 0
+for i, (lk, o, name) in enumerate(cells):
+    p.s.update(look=lk, outfit=o)
+    act("idle"); p.t, p.facing, p.pcx, p.pgy = 40, 1, m.W / 2, m.GROUND
+    p.draw()
+    cell = Image.new("RGB", (CW * SS, CH * SS), (222, 239, 251))
+    copy_canvas(cell, CW / 2 - m.W / 2, CH - 28 - m.GROUND)
+    ImageDraw.Draw(cell).text((CW * SS / 2, (CH - 10) * SS), name, font=label, fill=(31, 95, 135), anchor="mm")
+    sheet.paste(cell, ((i % COLS) * CW * SS, (i // COLS) * CH * SS))
+sheet.resize((CW * COLS, CH * 2), Image.LANCZOS).save(os.path.join(os.path.dirname(OUT), "eyegor-looks.png"), optimize=True)
+
 p.root.destroy()
 # one shared palette built from many frames, so small coloured bits (pin, hearts) keep their colour
-sample = Image.new("RGB", (DW, DH * 8))
-for k, f in enumerate(frames[:: max(1, len(frames) // 8)][:8]):
+picks = frames[:: max(1, len(frames) // 8)][:8] + [frames[-40], frames[-24], frames[-8]]
+sample = Image.new("RGB", (DW, DH * len(picks)))
+for k, f in enumerate(picks):
     sample.paste(f, (0, DH * k))
 palette = sample.quantize(colors=255, method=Image.Quantize.FASTOCTREE)
 pal = [f.quantize(palette=palette, dither=Image.Dither.NONE) for f in frames]

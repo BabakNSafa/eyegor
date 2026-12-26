@@ -2,7 +2,8 @@ name: Build Eyegor
 
 # Builds the Windows .exe and the macOS .app.
 # - Every push to main: builds both and keeps them as workflow artifacts.
-# - Pushing a tag like v1.4: also publishes them on a GitHub Release.
+# - Runs the tests, then the built app itself (--self-test), on Windows and on a Mac.
+# - Pushing a tag like v1.4: also publishes them on a GitHub Release, only if both passed.
 on:
   push:
     branches: [main]
@@ -11,6 +12,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write        # these two let GitHub sign a statement of where each download was built
+  attestations: write
 
 jobs:
   build:
@@ -36,6 +39,9 @@ jobs:
       - name: Check the code compiles
         run: python -m py_compile eyegor.pyw
 
+      - name: Run the tests
+        run: python tests/run_all.py
+
       - name: Build Windows exe
         if: runner.os == 'Windows'
         run: >
@@ -56,6 +62,32 @@ jobs:
             --icon assets/eyegor-icon.png --add-data "assets:assets" \
             --osx-bundle-identifier org.safalab.eyegor eyegor.pyw
           ditto -c -k --keepParent dist/Eyegor.app Eyegor-macOS.zip
+
+      - name: Run the built Windows app
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $p = Start-Process dist/Eyegor.exe -ArgumentList '--self-test', 'self-test.txt' -PassThru
+          if (-not $p.WaitForExit(180000)) { $p.Kill(); Write-Output '::error title=Built app on Windows::timed out'; exit 1 }
+          $r = Get-Content self-test.txt
+          $r
+          Write-Output "::notice title=Built app on Windows::$($r -join '%0A')"
+          exit $p.ExitCode
+
+      - name: Run the built Mac app
+        if: runner.os == 'macOS'
+        run: |
+          code=0
+          perl -e 'alarm 180; exec @ARGV' dist/Eyegor.app/Contents/MacOS/Eyegor --self-test self-test.txt || code=$?
+          cat self-test.txt || true
+          echo "::notice title=Built app on macOS::exit $code%0A$(awk '{printf "%s%%0A", $0}' self-test.txt 2>/dev/null)"
+          exit $code
+
+      - name: Record where the download was built
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: ${{ matrix.artifact }}.zip
 
       - uses: actions/upload-artifact@v4
         with:

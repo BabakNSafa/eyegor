@@ -17,11 +17,14 @@ used (Windows: GetLastInputInfo, macOS: CGEventSourceSecondsSinceLastEventType).
 It never sees *what* you type.
 """
 
+import csv
 import ctypes
 import json
 import math
 import os
 import hashlib
+import io
+import platform
 import plistlib
 import queue
 import random
@@ -32,19 +35,22 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 import tkinter as tk
+import traceback
 from collections import deque
-from datetime import date
+from datetime import date, timedelta
 
 IS_WIN = sys.platform == "win32"
 IS_MAC = sys.platform == "darwin"
-VERSION = "1.5.2"
+VERSION = "1.6.0"
 MAKER = "Babak Safa (Safa Lab)"
 AI_HELP = "Claude Opus 5.5 and 5.6 (Anthropic)"
+MUTEX_NAME = "Local\\EyegorDesktopPet"
 FROZEN = getattr(sys, "frozen", False)
 RES_DIR = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
 
@@ -83,6 +89,55 @@ if IS_WIN:
         ctypes.windll.user32.SystemParametersInfoW(0x30, 0, ctypes.byref(r), 0)
         return r.left, r.top, r.right, r.bottom
 
+    class MONITORINFO(ctypes.Structure):
+        _fields_ = [("cbSize", wt.DWORD), ("rcMonitor", wt.RECT), ("rcWork", wt.RECT), ("dwFlags", wt.DWORD)]
+
+    def monitors(root=None):
+        """Every screen as {"full": (l, t, r, b), "work": (l, t, r, b), "main": bool}, main one first."""
+        found = []
+        proc = ctypes.WINFUNCTYPE(wt.BOOL, wt.HMONITOR, wt.HDC, ctypes.POINTER(wt.RECT), wt.LPARAM)
+
+        def each(handle, _dc, _rect, _data):
+            mi = MONITORINFO(cbSize=ctypes.sizeof(MONITORINFO))
+            if ctypes.windll.user32.GetMonitorInfoW(wt.HMONITOR(handle), ctypes.byref(mi)):
+                f, w = mi.rcMonitor, mi.rcWork
+                found.append({"full": (f.left, f.top, f.right, f.bottom),
+                              "work": (w.left, w.top, w.right, w.bottom), "main": bool(mi.dwFlags & 1)})
+            return True
+        ctypes.windll.user32.EnumDisplayMonitors(None, None, proc(each), 0)
+        found.sort(key=lambda m: not m["main"])
+        area = work_area()
+        return found or [{"full": area, "work": area, "main": True}]
+
+    _u32 = ctypes.WinDLL("user32")
+    _u32.GetForegroundWindow.restype = _u32.FindWindowW.restype = wt.HWND
+    _u32.FindWindowW.argtypes = [wt.LPCWSTR, wt.LPCWSTR]
+    SHELL_WINDOWS = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "MultitaskingViewFrame",
+                     "XamlExplorerHostIslandWindow", "ForegroundStaging", "Windows.UI.Core.CoreWindow"}
+
+    def screen_is_busy(full):
+        """True while something is presented or shown full screen on the screen `full`."""
+        state = ctypes.c_int(0)
+        if ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(state)) == 0 and state.value in (3, 4):
+            return True                         # full-screen game, or Windows presentation mode
+        show = _u32.FindWindowW("screenClass", None)            # a PowerPoint slide show, on any screen
+        if show and _u32.IsWindowVisible(wt.HWND(show)):
+            return True
+        top = _u32.GetForegroundWindow()
+        if not top:
+            return False
+        top, pid, rect = wt.HWND(top), wt.DWORD(0), wt.RECT()
+        _u32.GetWindowThreadProcessId(top, ctypes.byref(pid))
+        name = ctypes.create_unicode_buffer(100)
+        _u32.GetClassNameW(top, name, 100)
+        if pid.value == os.getpid() or name.value in SHELL_WINDOWS or not _u32.IsWindowVisible(top):
+            return False
+        if _u32.GetWindowLongW(top, -16) & 0x00C00000 == 0x00C00000:    # has a title bar: just maximized
+            return False
+        _u32.GetWindowRect(top, ctypes.byref(rect))
+        return (rect.left <= full[0] + 2 and rect.top <= full[1] + 2
+                and rect.right >= full[2] - 2 and rect.bottom >= full[3] - 2)
+
     def documents_dir():
         buf = ctypes.create_unicode_buffer(260)
         if ctypes.windll.shell32.SHGetFolderPathW(None, 5, None, 0, buf) == 0 and buf.value:
@@ -119,7 +174,7 @@ if IS_WIN:
     def already_running():
         """Only one Eyegor at a time (e.g. startup copy + manual launch)."""
         global _mutex
-        _mutex = ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\EyegorDesktopPet")
+        _mutex = ctypes.windll.kernel32.CreateMutexW(None, False, MUTEX_NAME)
         return ctypes.windll.kernel32.GetLastError() == 183
 
     def release_instance():
@@ -149,6 +204,13 @@ elif IS_MAC:
             return 0, 25, 1440, 820
         w, h = root.winfo_screenwidth(), root.winfo_screenheight()
         return 0, 25, w, h - 75          # leave room for the menu bar and the Dock
+
+    def monitors(root=None):             # the Mac version uses the main screen only
+        area = work_area(root)
+        return [{"full": (0, 0, area[2], area[3] + 75), "work": area, "main": True}]
+
+    def screen_is_busy(full):            # not detected on the Mac: use "Hide for a while"
+        return False
 
     def documents_dir():
         return os.path.join(os.path.expanduser("~"), "Documents")
@@ -333,8 +395,29 @@ DATA_FILE = os.path.join(DATA_DIR, "eyegor_data.json")
 
 # Research facts live in a JSON file that the daily refresh task adds to.
 # New papers are accepted by themselves once PubMed confirms the record and shows no retraction.
+SHOW_FILE = os.path.join(DATA_DIR, "eyegor.show")          # written by a second launch: "come back"
+LOG_FILE = os.path.join(DATA_DIR, "eyegor_errors.log")
+_logged = set()
+
+
+def log_error(text):
+    """Keep errors in a local file. Each one is written once per run, without your home folder's name."""
+    text = text.replace(os.path.expanduser("~"), "~")
+    if text in _logged or len(_logged) > 50:
+        return
+    _logged.add(text)
+    try:
+        if os.path.exists(LOG_FILE) and os.path.getsize(LOG_FILE) > 200_000:
+            os.replace(LOG_FILE, LOG_FILE + ".old")
+        with open(LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(f"--- {time.strftime('%Y-%m-%d %H:%M:%S')}  Eyegor {VERSION}  {platform.platform()}\n{text}\n")
+    except OSError:
+        pass
+
+
 FACTS_DIR = os.path.join(documents_dir(), "Eyegor")
 FACTS_FILE = os.path.join(FACTS_DIR, "eyegor_facts.json")
+HISTORY_FILE = os.path.join(FACTS_DIR, "eyegor_log.csv")    # one row per day; updates never touch it
 DEFAULTS = {
     "water_min": 30,   # active minutes between water reminders
     "walk_min": 50,    # continuous working minutes before a walk reminder
@@ -345,6 +428,11 @@ DEFAULTS = {
     "eye_breaks": False,   # 20-20-20 look-away nudges
     "roam": False,         # True = wander the whole desktop, False = stay on the taskbar
     "pinned": False,       # double-click: stay put
+    "hide_full": True,     # hide while something is full screen or being presented
+    "screen": "stay",      # stay = the screen you put me on | follow = the screen you're using
+    "home": None,          # a point on the screen Eyegor lives on (None = main screen)
+    "look": "classic",     # see LOOKS ("daily" = a different one each day)
+    "outfit": "none",      # see OUTFITS
     "updates": "ask",      # auto = install by itself | ask = tell me first | off = never check
     "last_update_check": 0,
     "last_paper_check": 0,
@@ -353,6 +441,7 @@ DEFAULTS = {
     "day": "",
     "water_today": 0,
     "walks_today": 0,
+    "log": {},             # {"2026-12-26": [glasses, walks]}, also kept in HISTORY_FILE
 }
 
 # ---------------------------------------------------------------- look
@@ -373,6 +462,21 @@ SHOE_DARK = "#b23b3b"
 BLUSH = "#ffb7c5"
 INK = "#2d2d2d"
 WATER = "#5bc0eb"
+
+# Characters: iris, dark rim, light ring, eyeball, shoes, shoe outline, pupil shape
+LOOKS = {
+    "classic": ("Classic Eyegor", IRIS, IRIS_DARK, IRIS_LIGHT, BALL, SHOE, SHOE_DARK, "round"),
+    "hazel": ("Hazel", "#a9743a", "#6b4423", "#d9b06f", BALL, "#4f9d69", "#2f6b45", "round"),
+    "emerald": ("Emerald", "#3fae72", "#1f7048", "#93dfb4", BALL, "#f2a03d", "#a8661b", "round"),
+    "violet": ("Violet", "#8d6bd1", "#573a96", "#c7b3f0", BALL, "#3fb5a3", "#227467", "round"),
+    "cat": ("Cat eye", "#e3b729", "#94700d", "#f7e08a", BALL, "#444a5c", "#23262f", "slit"),
+    "goat": ("Goat eye", "#d9a441", "#8a6118", "#f3d594", BALL, "#8a5a3b", "#573520", "bar"),
+    "robot": ("Robot", "#ff5b4d", "#9c241a", "#ffb0a8", "#dfe6ee", "#7c8aa0", "#4d586a", "square"),
+    "zombie": ("Up all night", "#b7c94a", "#6f7c20", "#dfe99a", "#f4f1d2", "#7a6f8f", "#4a4259", "small"),
+}
+OUTFITS = {"none": "Nothing", "glasses": "Glasses", "grad": "Graduation cap", "tophat": "Top hat",
+           "party": "Party hat", "bow": "Bow tie", "scarf": "Scarf"}
+HATS = ("grad", "tophat", "party")
 FONT = (UI_FONT, 10)
 
 QUIPS = [
@@ -442,6 +546,36 @@ def write_facts_file(data):
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
     os.replace(tmp, FACTS_FILE)
+
+
+def merge_history(log, today):
+    """Combine the counts Eyegor remembers with the log file, and write the file.
+    The file wins for past days, so you can correct them there. Rows it can't read are kept as they are."""
+    merged, other, old = dict(log), [], None
+    if os.path.exists(HISTORY_FILE):
+        with open(HISTORY_FILE, newline="", encoding="utf-8-sig") as f:
+            old = f.read()
+        for row in list(csv.reader(old.splitlines()))[1:]:
+            try:
+                day = date.fromisoformat(row[0]).isoformat()
+                counts = [int(row[1]), int(row[2])]
+            except (ValueError, IndexError):
+                if row:
+                    other.append(row)
+                continue
+            if day != today or day not in log:
+                merged[day] = counts
+    out = io.StringIO()
+    w = csv.writer(out, lineterminator="\r\n")
+    w.writerow(["date", "glasses_of_water", "walks"])
+    w.writerows([d] + merged[d] for d in sorted(merged))
+    w.writerows(other)
+    if out.getvalue() != old:
+        os.makedirs(FACTS_DIR, exist_ok=True)
+        with open(HISTORY_FILE + ".tmp", "w", newline="", encoding="utf-8") as f:
+            f.write(out.getvalue())
+        os.replace(HISTORY_FILE + ".tmp", HISTORY_FILE)
+    return merged
 
 
 def ensure_facts_file():
@@ -689,8 +823,11 @@ class Eyegor:
         self.c = tk.Canvas(r, width=W, height=H, bg=bg, highlightthickness=0, bd=0)
         self.c.pack()
 
+        r.report_callback_exception = lambda *exc: log_error("".join(traceback.format_exception(*exc)))
         self.load()
-        self.left, self.top, self.right, self.bottom = work_area(self.root)
+        self.hidden, self.hide_until, self.clear_checks = False, 0, 0
+        self.away_since = None           # when the mouse left Eyegor's screen
+        self.use_screen(self.s["home"])
 
         # body physics (x = centre, y = feet, screen coords)
         self.x = random.uniform(self.left + W / 2, self.right - W / 2)
@@ -700,6 +837,7 @@ class Eyegor:
         self.target = None
         self.pcx, self.pgy = W / 2, GROUND
         self.about_win = None
+        self.log_win = None
         self.airborne = True
         self.facing = 1
         self.squash = 1.0
@@ -760,6 +898,11 @@ class Eyegor:
         self.sample_input()
         self.activity_tick()
         self.keep_on_top()
+        if self.s["day"] not in (self.s.get("log") or {}):
+            self.restore_today()
+        self.log_today()
+        self.start("wave", 90)
+        self.screen_tick()
 
     # ------------------------------------------------------------ persistence
     def load(self):
@@ -787,7 +930,32 @@ class Eyegor:
         today = date.today().isoformat()
         if self.s.get("day") != today:
             self.s.update(day=today, water_today=0, walks_today=0)
+            log = self.s.get("log") or {}
+            if today in log:                    # the clock went back and forth: carry on counting
+                self.s.update(water_today=log[today][0], walks_today=log[today][1])
             self.save()
+
+    def restore_today(self):
+        """A new install, or a new folder: pick up today's counts from the log file."""
+        try:
+            n = merge_history({}, "").get(self.s["day"])
+        except (OSError, ValueError, csv.Error):
+            return
+        if n and not (self.s["water_today"] or self.s["walks_today"]):
+            self.s.update(water_today=n[0], walks_today=n[1])
+
+    def log_today(self):
+        """Put today's counts in the permanent log."""
+        today = self.s["day"]
+        log = dict(self.s.get("log") or {})
+        if self.s["water_today"] or self.s["walks_today"] or today in log:
+            log[today] = [self.s["water_today"], self.s["walks_today"]]
+        try:
+            log = merge_history(log, today)
+        except (OSError, ValueError, csv.Error):
+            pass                                # e.g. open in Excel: kept here, written next time
+        self.s["log"] = log
+        self.save()
 
     # ------------------------------------------------------------ speech
     def say(self, text, secs=4.0):
@@ -847,7 +1015,10 @@ class Eyegor:
             self.start("wake", 30)
 
         # reminders
-        if self.reminder is None and now >= self.snooze_until and idle < brk:
+        if self.hidden:
+            if self.reminder:
+                self.rem_since = now            # wait: nobody can see me
+        elif self.reminder is None and now >= self.snooze_until and idle < brk:
             boost = 0.75 if (self.intense and self.s["intense_boost"]) else 1.0
             walk_limit = self.s["walk_min"] * 60 * boost
             if self.streak >= walk_limit:
@@ -872,14 +1043,14 @@ class Eyegor:
         if idle < brk:
             self.eye_elapsed += 1
         if (self.s["eye_breaks"] and self.eye_elapsed >= 20 * 60 and not self.reminder
-                and not self.asleep):
+                and not self.asleep and not self.hidden):
             self.eye_elapsed = 0
             self.say("20-20-20! Look at something about 20 feet away for 20 seconds.", 20)
             self.start("look", 90)
 
         # random chatter
         gap = CHATTER_GAP.get(self.s["chatter"])
-        if (gap and not self.reminder and not self.asleep
+        if (gap and not self.reminder and not self.asleep and not self.hidden
                 and now > self.next_quip and now > self.bubble_until):
             r = random.random()
             if self.intense and r < 0.3:
@@ -931,6 +1102,8 @@ class Eyegor:
         pool = self.approved(topic)
         f = random.choice([x for x in pool if x is not self.last_fact] or pool)
         self.last_fact = f
+        if not self.reminder and not self.airborne:
+            self.start("read", 330)
         self.say(("" if f.get("kind") == "paper" else "Research says: ") + self.fact_text(f), 12)
 
     def search_now(self, topic=None):
@@ -1034,6 +1207,7 @@ class Eyegor:
             self.s["water_today"] += 1
             n = self.s["water_today"]
             self.say(f"Yay! Glass #{n} today!", 4)
+            self.start("sip", 110)
         else:
             self.streak = 0
             self.water_elapsed = 0 if self.reminder == "walk" else self.water_elapsed
@@ -1041,8 +1215,9 @@ class Eyegor:
             self.say("Go go go! I'll guard your desk.", 4)
         if self.reminder == kind:
             self.reminder = None
-        self.save()
-        self.start("celebrate", 90)
+        self.log_today()
+        if kind != "water":
+            self.start("celebrate", 90)
 
     def snooze(self, minutes):
         self.reminder = None
@@ -1067,6 +1242,7 @@ class Eyegor:
             lx, ly = self.last_drag
             self.drag_v = (e.x_root - lx, e.y_root - ly)
             self.last_drag = (e.x_root, e.y_root)
+            self.use_screen((e.x_root, e.y_root))       # you can carry Eyegor to another screen
             self.x = e.x_root - ox
             self.gy = min(e.y_root - oy, self.bottom)
             self.z = 0
@@ -1075,6 +1251,7 @@ class Eyegor:
         if self.dragging:
             self.dragging = False
             self.airborne = True
+            self.save()
             self.vx = max(-18, min(18, self.drag_v[0]))
             up = max(0, -self.drag_v[1])
             if self.s["roam"]:
@@ -1142,11 +1319,16 @@ class Eyegor:
         m.add_separator()
         m.add_command(label="I drank water", command=lambda: self.ack("water"))
         m.add_command(label="I took a walk", command=lambda: self.ack("walk"))
+        m.add_command(label="My log...", command=self.open_log)
 
         snooze = tk.Menu(m, tearoff=0)
         for mins, label in ((15, "15 minutes"), (30, "30 minutes"), (60, "1 hour"), (120, "2 hours")):
             snooze.add_command(label=label, command=lambda v=mins: self.snooze(v))
         m.add_cascade(label="Snooze reminders", menu=snooze)
+        hide = tk.Menu(m, tearoff=0)
+        for mins, label in ((30, "30 minutes"), (60, "1 hour"), (120, "2 hours")):
+            hide.add_command(label=label, command=lambda v=mins: self.hide_for(v))
+        m.add_cascade(label="Hide for a while", menu=hide)
         m.add_separator()
 
         sci = tk.Menu(m, tearoff=0)
@@ -1176,6 +1358,7 @@ class Eyegor:
             m.add_command(label=f"Update to Eyegor {self.update_info['version']}...",
                           command=lambda: self.offer_update(self.update_info))
         m.add_command(label="About Eyegor...", command=self.open_about)
+        m.add_command(label="Report a problem...", command=self.report_problem)
         m.add_command(label="Bye Eyegor (quit)", command=self.quit)
         m.tk_popup(e.x_root, e.y_root)
 
@@ -1204,6 +1387,24 @@ class Eyegor:
                               command=lambda: self.set("roam", False, "Heading home to the taskbar."))
         st.add_cascade(label="Where I walk   (" + ("anywhere" if self.s["roam"] else "taskbar") + ")",
                        menu=where)
+        if len(monitors(self.root)) > 1:
+            scr = tk.Menu(st, tearoff=0)
+            cv = self.var(tk.StringVar, self.s["screen"])
+            scr.add_radiobutton(label="The one you drag me to", value="stay", variable=cv,
+                                command=lambda: self.set("screen", "stay", "I'll stay on this screen."))
+            scr.add_radiobutton(label="The one you're using", value="follow", variable=cv,
+                                command=lambda: self.set("screen", "follow", "I'll come along!"))
+            st.add_cascade(label="Which screen", menu=scr)
+
+        def style_menu(title, key, options):
+            sub = tk.Menu(st, tearoff=0)
+            v = self.var(tk.StringVar, self.s[key])
+            for val, label in list(options.items()) + [("daily", "Surprise me every day")]:
+                sub.add_radiobutton(label=label, value=val, variable=v,
+                                    command=lambda val=val: self.set(key, val, "How do I look?"))
+            st.add_cascade(label=title, menu=sub)
+        style_menu("My look", "look", {k: v[0] for k, v in LOOKS.items()})
+        style_menu("What I wear", "outfit", OUTFITS)
         st.add_separator()
 
         talk = tk.Menu(st, tearoff=0)
@@ -1220,7 +1421,9 @@ class Eyegor:
                 ("eye_breaks", "20-20-20 eye-break nudges (every 20 min)", "I'll remind you to look far away.",
                  "No more eye-break nudges."),
                 ("intense_boost", "Remind me sooner when I work intensely", "I'll watch for intense work.",
-                 "Same timing no matter what.")):
+                 "Same timing no matter what."),
+                *((("hide_full", "Hide during presentations and full screen", "I'll stay out of the way.",
+                    "I'll stay where I am, even on top of slides."),) if IS_WIN else ())):
             v = self.var(tk.BooleanVar, self.s[key])
             st.add_checkbutton(label=label, variable=v,
                                command=lambda k=key, v=v, a=msg_on, b=msg_off:
@@ -1309,6 +1512,49 @@ class Eyegor:
         except Exception:
             pass
 
+    def open_log(self):
+        """The last 14 days as bars, plus totals."""
+        self.log_today()
+        log = self.s["log"]
+        k_ = max(1.0, float(self.root.tk.call("tk", "scaling")) / (96 / 72))     # grow with the text
+        win = self._window("log_win", "My water and walk log", f"{int(560 * k_)}x{int(375 * k_)}")
+        c = tk.Canvas(win, bg="white", highlightthickness=0, width=560 * k_, height=315 * k_)
+        c.pack(fill="both", expand=True)
+        today = date.fromisoformat(self.s["day"])
+        days = [today - timedelta(days=k) for k in range(13, -1, -1)]
+        rows = [log.get(d.isoformat(), [0, 0]) for d in days]
+        week = [sum(r[k] for r in rows[-7:]) for k in (0, 1)]
+        total = [sum(r[k] for r in log.values()) for k in (0, 1)]
+        c.create_text(24, 24, anchor="w", text="Last 14 days", font=(UI_FONT, 14, "bold"), fill=IRIS_DARK)
+        c.create_rectangle(330, 18, 342, 30, fill=IRIS, outline="")
+        c.create_text(348, 24, anchor="w", text="glasses of water", font=(UI_FONT, 10), fill=INK)
+        c.create_rectangle(470, 18, 482, 30, fill=SHOE, outline="")
+        c.create_text(488, 24, anchor="w", text="walks", font=(UI_FONT, 10), fill=INK)
+        top = max(4, max(max(r) for r in rows))
+        for i, (d, r) in enumerate(zip(days, rows)):
+            x = 28 + i * 36.5
+            for k, col in ((0, IRIS), (1, SHOE)):
+                h = 170 * r[k] / top
+                if r[k]:
+                    c.create_rectangle(x + k * 14, 240 - h, x + 12 + k * 14, 240, fill=col, outline="")
+                    c.create_text(x + 6 + k * 14, 232 - h, text=str(r[k]), font=(UI_FONT, 8), fill=INK)
+            c.create_text(x + 13, 252, text="today" if d == today else f"{d.month}/{d.day}", font=(UI_FONT, 8), fill="#666")
+        c.create_line(20, 240, 540, 240, fill="#c9d3dc")
+        c.create_text(24, 284, anchor="w", font=(UI_FONT, 10), fill=INK,
+                      text=f"Last 7 days: {week[0]} glasses, {week[1]} walks\n"
+                           f"Since {min(log, default=self.s['day'])}: {total[0]} glasses, {total[1]} walks")
+        c.scale("all", 0, 0, k_, k_)
+        tk.Button(win, text="Open the log folder", font=(UI_FONT, 10), command=self.open_log_folder).pack(pady=(0, 12))
+
+    def open_log_folder(self):
+        try:
+            if IS_WIN:
+                os.startfile(FACTS_DIR)
+            else:
+                subprocess.Popen(["open", FACTS_DIR])
+        except OSError:
+            self.say("I couldn't open the folder.", 3)
+
     def open_about(self):
         self.reload_facts()
         win = self._window("about_win", "About Eyegor", "680x720")
@@ -1332,6 +1578,9 @@ class Eyegor:
         B("Double-click: Eyegor stays put (red pin) but still reminds you. Click once to set it free.")
         B("Drag: pick Eyegor up and throw it. It lands where you drop it (or falls to the taskbar "
           "in taskbar-only mode).")
+        B("Hiding: " + ("Eyegor disappears during slide shows, full-screen video and games, and saves its "
+                       "reminders for afterwards. " if IS_WIN else "")
+          + "Before sharing your screen, use Hide for a while. Start Eyegor again to bring it back.")
         B("Right-click: today's stats, snooze, research, settings and this page.")
         B("Ignore a reminder and after 90 seconds Eyegor follows your cursor with puppy eyes. "
           "After 6 minutes it gives up and asks again 10 minutes later.")
@@ -1353,7 +1602,9 @@ class Eyegor:
           "to download an update you allow, to look up papers on PubMed (when you search, and about "
           "once a week to check for retractions and corrections, unless you turn research off; only fixed "
           "search terms and paper IDs are sent), and when you click a link, which opens in your browser.")
-        B(f"Settings and counts: {DATA_FILE}")
+        B(f"If something goes wrong, the error is saved only on this computer: {LOG_FILE}")
+        B(f"Your water and walk log, one row per day, kept when Eyegor updates: {HISTORY_FILE}")
+        B(f"Settings: {DATA_FILE}")
         B(f"Research facts: {FACTS_FILE}")
 
         facts = self.approved()
@@ -1396,6 +1647,7 @@ class Eyegor:
 
     def reset_today(self):
         self.s.update(water_today=0, walks_today=0)
+        self.log_today()
         self.save()
         self.say("Counts reset. Fresh start!", 3)
 
@@ -1491,7 +1743,7 @@ class Eyegor:
 
     def auto_install(self, info):
         # wait for a quiet moment: no reminder showing and you away for 2+ minutes
-        if self.reminder or idle_seconds() < 120:
+        if self.reminder or self.hidden or idle_seconds() < 120:
             self.root.after(60 * 1000, lambda: self.auto_install(info))
             return
         self.begin_install(info)
@@ -1531,10 +1783,86 @@ class Eyegor:
         self.say("Bye bye!", 2)
         self.root.after(700, self.root.destroy)
 
+    # ------------------------------------------------------------ screens and hiding
+    def use_screen(self, point):
+        """Live on the screen that contains `point`, or on the main one if there isn't any."""
+        screens = monitors(self.root)
+        scr = next((m for m in screens if point and m["full"][0] <= point[0] < m["full"][2]
+                    and m["full"][1] <= point[1] < m["full"][3]), None)
+        if scr is None and point and getattr(self, "screen", None) in screens:
+            return                              # pointer between screens: stay on the current one
+        self.screen = scr or screens[0]
+        self.left, self.top, self.right, self.bottom = self.screen["work"]
+        if scr is None:                         # that screen was unplugged: remember it for later
+            return
+        full = self.screen["full"]
+        self.s["home"] = None if self.screen["main"] else [(full[0] + full[2]) // 2, (full[1] + full[3]) // 2]
+
+    def follow_screen(self):
+        """In "follow" mode, move to the screen you've been using for a while."""
+        px, py = self.root.winfo_pointerxy()
+        l, t, r, b = self.screen["full"]
+        if l <= px < r and t <= py < b:
+            self.away_since = None
+            return
+        self.away_since = self.away_since or time.time()
+        if (time.time() - self.away_since < 15 or self.s["pinned"] or self.dragging or self.airborne
+                or self.hidden or self.asleep):
+            return
+        self.away_since = None
+        before = self.screen
+        self.use_screen((px, py))
+        if self.screen is before or self.screen["full"] == before["full"]:
+            return
+        self.x = max(self.left + 60, min(self.right - 60, px))
+        self.gy, self.target = self.bottom, None
+        self.z, self.vz, self.vx, self.vg, self.airborne = (self.bottom - self.top) * 0.6, 0, 0, 0, True
+        self.save()
+        if not self.reminder:
+            self.say("Wait for me!", 3)
+
+    def screen_tick(self):
+        """Once a second: hide during presentations and full-screen apps, come back afterwards."""
+        if os.path.exists(SHOW_FILE):           # Eyegor was started again: come back now
+            try:
+                os.remove(SHOW_FILE)
+            except OSError:
+                pass
+            self.hide_until = 0
+        busy = time.time() < self.hide_until or (self.s["hide_full"] and screen_is_busy(self.screen["full"]))
+        self.clear_checks = 0 if busy else self.clear_checks + 1
+        if busy and not self.hidden and not self.dragging:
+            self.hidden = True
+            self.root.withdraw()
+        elif self.hidden and self.clear_checks >= 2:
+            self.hidden = False
+            if self.reminder:
+                self.rem_since = time.time()
+            else:
+                self.bubble = ""
+            self.root.deiconify()
+            self.root.lift()
+        if self.s["screen"] == "follow":
+            self.follow_screen()
+        self.root.after(1000, self.screen_tick)
+
+    def hide_for(self, minutes):
+        self.say("Shh, I'm hiding!\nStart Eyegor again to bring me back sooner.", 4)
+        self.root.after(3500, lambda: setattr(self, "hide_until", time.time() + minutes * 60))
+
+    def report_problem(self):
+        """Open a GitHub issue form with the version filled in. Nothing is sent until you submit it."""
+        body = ("**What happened?**\n\n\n**What did you expect?**\n\n\n"
+                f"Eyegor {VERSION}, {platform.platform()}\n")
+        if os.path.exists(LOG_FILE):
+            body += "\n(If you can, paste the last entry of eyegor_errors.log here. Check it for anything private first.)\n"
+        self._open(f"https://github.com/{REPO}/issues/new?" + urllib.parse.urlencode({"body": body}))
+
     def keep_on_top(self):
-        self.root.attributes("-topmost", True)
-        self.root.lift()
-        self.left, self.top, self.right, self.bottom = work_area(self.root)
+        if not self.hidden:
+            self.root.attributes("-topmost", True)
+            self.root.lift()
+        self.use_screen(self.s["home"])
         self.root.after(5000, self.keep_on_top)
 
     # ------------------------------------------------------------ behaviour
@@ -1547,19 +1875,21 @@ class Eyegor:
     def pick_next(self, silly_only=False):
         pinned = self.s["pinned"]
         if silly_only:
-            options = [("jump", 3), ("spin", 3), ("dance", 3), ("sneeze", 2), ("look", 2)]
+            options = [("jump", 3), ("spin", 3), ("dance", 3), ("sneeze", 2), ("look", 2), ("juggle", 3),
+                       ("stretch", 2)]
             if not pinned:
-                options += [("trip", 2), ("chase", 2), ("roll", 2)]
+                options += [("trip", 2), ("chase", 2), ("roll", 2), ("skate", 3)]
         elif pinned:                    # staying put: rest and look around in place
-            options = [("idle", 80), ("look", 15), ("spin", 3), ("dance", 2)]
+            options = [("idle", 80), ("look", 15), ("spin", 3), ("dance", 2), ("juggle", 2),
+                       ("stretch", 3)]
         else:                           # calm: mostly resting, short strolls, rare antics
             options = [("idle", 60), ("walk", 20), ("look", 10), ("jump", 3), ("spin", 2),
-                       ("dance", 2), ("sneeze", 2), ("trip", 1)]
+                       ("dance", 2), ("sneeze", 2), ("trip", 1), ("juggle", 1), ("stretch", 3), ("skate", 1)]
         names, weights = zip(*options)
         a = random.choices(names, weights)[0]
         dur = {"walk": 900, "idle": random.randint(150, 450),
                "jump": 40, "spin": 36, "dance": 150, "trip": 110, "chase": 200,
-               "sneeze": 50, "look": 90, "roll": 90}[a]
+               "sneeze": 50, "look": 90, "roll": 90, "juggle": 150, "stretch": 100, "skate": 130}[a]
         self.start(a, dur)
         if a == "walk":
             self.target = None
@@ -1684,6 +2014,10 @@ class Eyegor:
             self.x += self.facing * 3
             if self.x <= x0 or self.x >= x1:
                 self.facing *= -1
+        elif a == "skate":
+            self.x += self.facing * 3.2
+            if self.x <= x0 or self.x >= x1:
+                self.facing *= -1
         elif a == "sleep":
             return
 
@@ -1704,11 +2038,15 @@ class Eyegor:
         try:
             self.update_physics()
             self.update_action()
-            self.place()
-            self.draw()
+            if not self.hidden:
+                self.place()
+                self.draw()
+        except Exception:
+            log_error(traceback.format_exc())
+        try:
+            self.root.after(200 if self.hidden else FRAME_MS, self.frame)
         except tk.TclError:
-            return
-        self.root.after(FRAME_MS, self.frame)
+            pass                                # the window is gone: quitting
 
     def draw(self):
         c = self.c
@@ -1764,6 +2102,21 @@ class Eyegor:
             eyes, mouth = "happy", "open"
         elif a == "sad":
             eyes, mouth = "sad", "flat"
+        elif a == "read":
+            eyes = "read"
+        elif a in ("sip", "wave"):
+            eyes = "happy"
+        elif a == "juggle":
+            eyes = "wide"
+            tilt = math.sin(t * 0.25) * 4
+        elif a == "stretch":
+            k = math.sin(min(1, p / max(1, self.adur)) * math.pi)
+            sy *= 1 + 0.22 * k
+            sx *= 1 - 0.10 * k
+            eyes = "squeeze" if k > 0.6 else "open"
+        elif a == "skate" and not self.airborne:
+            tilt = self.facing * (6 + math.sin(t * 0.2) * 3)
+            bob = 9
         elif a == "alert":
             eyes, mouth = "wide", "open"
         elif a == "beg":
@@ -1781,7 +2134,8 @@ class Eyegor:
 
         self.draw_pet(cx, gy - bob, sx, sy, tilt, step, eyes, mouth)
         self.draw_extras(cx, gy - bob, sy)
-        self.draw_bubble(cx, gy - bob - 56 * abs(sy) - 42, gy)
+        hat = 12 if self.outfit in HATS else 0
+        self.draw_bubble(cx, gy - bob - 56 * abs(sy) - 42 - hat, gy)
 
     def rot(self, pts, ox, oy, deg):
         if not deg:
@@ -1803,8 +2157,104 @@ class Eyegor:
             pts += [x + rx * math.cos(th), y + ry * math.sin(th)]
         return self.c.create_polygon(self.rot(pts, ox, oy, deg), smooth=True, **kw)
 
+    def _choice(self, key, options):
+        """The chosen character or outfit; "daily" picks a different one each day."""
+        name = self.s[key]
+        if name == "daily":
+            return random.Random(f"{key}{self.s['day']}").choice(list(options))
+        return name if name in options else next(iter(options))
+
+    @property
+    def look(self):
+        return LOOKS[self._choice("look", LOOKS)]
+
+    @property
+    def outfit(self):
+        return self._choice("outfit", OUTFITS)
+
+    def draw_outfit(self, cx, by, rx, ry, rot, back):
+        c, o, f = self.c, self.outfit, self.facing
+        P = lambda *xy: rot([v for i in range(0, len(xy), 2) for v in (cx + xy[i] * rx / 28, by + xy[i + 1])])
+        t = -ry                                 # top of the eyeball
+        if o == "grad":
+            c.create_polygon(*P(-13, t + 7, 13, t + 7, 13, t - 3, -13, t - 3), fill="#2b2f3a", outline="")
+            c.create_polygon(*P(-24, t - 4, 0, t - 12, 24, t - 4, 0, t + 3), fill="#3a3f4d", outline="#1c1f27")
+            c.create_line(*P(0, t - 5, 18, t - 2, 19, t + 9), fill="#e8b931", width=2)
+        elif o == "tophat":
+            c.create_polygon(*P(-12, t + 4, 12, t + 4, 14, t - 17, -14, t - 17), fill="#2b2b35", outline="")
+            c.create_polygon(*P(-12, t + 2, 12, t + 2, 13, t - 4, -13, t - 4), fill="#c0392b", outline="")
+            c.create_line(*P(-21, t + 4, 21, t + 4), fill="#2b2b35", width=4, capstyle="round")
+        elif o == "party":
+            c.create_polygon(*P(-13, t + 4, 13, t + 4, 0, t - 20), fill="#ff8fb1", outline="#c75a80")
+            c.create_line(*P(-9, t - 2, 9, t - 5), fill="#ffe66d", width=3)
+            x, y = P(0, t - 20)
+            c.create_oval(x - 4, y - 4, x + 4, y + 4, fill="#ffe66d", outline="")
+        elif o == "bow":
+            y = ry * 0.86
+            c.create_polygon(*P(0, y, -13, y - 7, -13, y + 7), fill="#c0392b", outline="#7e1f15")
+            c.create_polygon(*P(0, y, 13, y - 7, 13, y + 7), fill="#c0392b", outline="#7e1f15")
+            x, yy = P(0, y)
+            c.create_oval(x - 3, yy - 3, x + 3, yy + 3, fill="#7e1f15", outline="")
+        elif o == "scarf":
+            y = ry * 0.78
+            c.create_line(*P(-19, y - 2, 0, y + 6, 19, y - 2), fill="#3a7ca5", width=8, smooth=True, capstyle="round")
+            c.create_line(*P(-12 * f, y + 3, -17 * f, y + 17), fill="#2c6186", width=7, capstyle="round")
+        elif o == "glasses" and not back:
+            x, y = P(f * 5, -1)
+            w = 17 * rx / 28
+            c.create_oval(x - w, y - 17, x + w, y + 17, fill="", outline="#33363f", width=3)
+            c.create_line(*P(f * 5 - f * 17, -2, -f * 27, -6), fill="#33363f", width=3)
+
+    def draw_props(self, cx, gy, by, rx, ry):
+        """Things Eyegor holds or rides, and the arms that go with them."""
+        c, a, t, p, f = self.c, self.action, self.t, self.at, self.facing
+
+        def arm(side, hx, hy):
+            sx_, sy_ = cx + side * rx * 0.92, by + 8
+            c.create_line(sx_, sy_, (sx_ + hx) / 2 + side * 3, (sy_ + hy) / 2 + 5, hx, hy, fill=LEG, width=3,
+                          smooth=True, capstyle="round")
+            c.create_oval(hx - 4, hy - 4, hx + 4, hy + 4, fill="white", outline=LEG, width=1.5)
+        if a == "read":
+            y = by + 28 + math.sin(t * 0.08)
+            c.create_polygon(cx - 21, y - 9, cx, y - 5, cx + 21, y - 9, cx + 21, y + 13, cx, y + 17, cx - 21, y + 13,
+                             fill="#fffdf3", outline="#8a8f9c", width=1.5)
+            c.create_line(cx, y - 5, cx, y + 17, fill="#8a8f9c")
+            for k in range(3):
+                c.create_line(cx - 17, y - 3 + k * 5, cx - 4, y - 1 + k * 5, fill="#b5bac6")
+                c.create_line(cx + 4, y - 1 + k * 5, cx + 17, y - 3 + k * 5, fill="#b5bac6")
+            arm(-1, cx - 23, y + 4)
+            arm(1, cx + 23, y + 4)
+        elif a == "sip":
+            x, y, level = cx + f * 36, by + 12, max(0.1, 1 - p / max(1, self.adur))
+            c.create_polygon(x - 8, y - 11, x + 8, y - 11, x + 6, y + 11, x - 6, y + 11, fill="#eef8fd", outline="#7d9fb0")
+            top = y + 10 - 18 * level
+            c.create_polygon(x - 7, top, x + 7, top, x + 6, y + 10, x - 6, y + 10, fill=WATER, outline="")
+            c.create_line(x + f * 2, y + 8, x - f * 3, y - 15, x - f * 11, y - 18, fill="#ff6b6b", width=2.5)
+            arm(f, x - f * 7, y + 2)
+        elif a == "wave":
+            swing = math.sin(t * 0.35) * 8
+            arm(1, cx + 42 + swing * 0.6, by - 16 - abs(swing) * 0.4)
+        elif a == "juggle":
+            for k, col in enumerate(("#ff6b6b", "#ffd166", "#5bc0eb")):
+                ph = (t * 0.045 + k / 3) % 1
+                x, y = cx - 34 + 68 * (ph if int(t * 0.045 + k / 3) % 2 else 1 - ph), by - 8 - 120 * ph * (1 - ph)
+                c.create_oval(x - 5, y - 5, x + 5, y + 5, fill=col, outline="#555")
+            arm(-1, cx - 36, by + 2 + math.sin(t * 0.28) * 4)
+            arm(1, cx + 36, by + 2 - math.sin(t * 0.28) * 4)
+        elif a == "stretch":
+            up = math.sin(min(1, p / max(1, self.adur)) * math.pi)
+            arm(-1, cx - 38 + 10 * up, by + 12 - 46 * up)
+            arm(1, cx + 38 - 10 * up, by + 12 - 46 * up)
+        elif a == "skate":
+            gy -= 9
+            c.create_line(cx - 25, gy - 1, cx - 18, gy + 1, cx + 18, gy + 1, cx + 25, gy - 1, fill="#8a5a3b", width=4,
+                          capstyle="round")
+            for k in (-14, 14):
+                c.create_oval(cx + k - 3.5, gy + 2, cx + k + 3.5, gy + 8, fill="#ffd166", outline="#555")
+
     def draw_pet(self, cx, gy, sx, sy, tilt, step, eyes, mouth):
         c = self.c
+        _, IRIS, IRIS_DARK, IRIS_LIGHT, BALL, SHOE, SHOE_DARK, pupil = self.look
         f = self.facing
         back = sx < 0
         rx, ry = 28 * max(abs(sx), 0.08), 28 * sy
@@ -1845,8 +2295,8 @@ class Eyegor:
         if back:
             nx, ny = rot([cx, by])
             c.create_oval(nx - 5, ny - 5, nx + 5, ny + 5, fill=VEIN, outline="")
-            return
-        if abs(sx) < 0.3:       # edge-on while spinning
+        if back or abs(sx) < 0.3:       # from behind, or edge-on while spinning
+            self.draw_outfit(cx, by, rx, ry, rot, back)
             return
 
         # iris looks toward the cursor
@@ -1858,6 +2308,8 @@ class Eyegor:
             lx, ly = 0, 0
         if eyes == "happy":
             lx, ly = lx * 0.5, -5
+        if eyes == "read":
+            lx, ly = math.sin(self.t * 0.12) * 5 - f * 4, 3
         ix, iy = rot([cx + (f * 4 + lx) * abs(sx), by + ly])
         ir = 14 if eyes == "puppy" else 13
         irx, iry = ir * abs(sx), ir * sy
@@ -1869,8 +2321,10 @@ class Eyegor:
             c.create_line(ix - 6, iy + 6, ix + 6, iy - 6, fill=INK, width=3)
         else:
             pr = {"wide": 4, "puppy": 8.5, "sad": 6}.get(eyes, 6)
-            c.create_oval(ix - pr * abs(sx), iy - pr * sy, ix + pr * abs(sx), iy + pr * sy,
-                          fill=INK, outline="")
+            pw, ph = {"slit": (0.42, 1.7), "bar": (1.6, 0.6), "small": (0.65, 0.65)}.get(pupil, (1, 1))
+            shape = c.create_rectangle if pupil in ("bar", "square") else c.create_oval
+            shape(ix - pr * pw * abs(sx), iy - pr * ph * sy, ix + pr * pw * abs(sx), iy + pr * ph * sy,
+                  fill=INK, outline="")
             c.create_oval(ix - 6, iy - 7, ix - 1, iy - 2, fill="white", outline="")
             c.create_oval(ix + 3, iy + 2, ix + 6, iy + 5, fill="white", outline="")
 
@@ -1896,7 +2350,9 @@ class Eyegor:
 
         # a single expressive eyebrow
         bt = by - ry - 7
-        if eyes in ("wide", "puppy", "sad"):
+        self.draw_outfit(cx, by, rx, ry, rot, back)
+        self.draw_props(cx, gy, by, rx, ry)
+        if eyes in ("wide", "puppy", "sad") and self.outfit not in HATS:
             if eyes == "wide":
                 pts = [cx - 13, bt + 1, cx, bt - 5, cx + 13, bt + 1]
             else:
@@ -1979,7 +2435,91 @@ def wait_for_single_instance(seconds):
     return True
 
 
+def self_test(report):
+    """Run the real app for a few seconds with throwaway data and draw everything once.
+    GitHub runs this on Windows and on a Mac before each release. Returns the number of failures."""
+    global DATA_FILE, FACTS_DIR, FACTS_FILE, HISTORY_FILE, LOG_FILE, SHOW_FILE
+    tmp = tempfile.mkdtemp(prefix="eyegor-test-")
+    DATA_FILE, LOG_FILE = os.path.join(tmp, "data.json"), os.path.join(tmp, "errors.log")
+    FACTS_DIR, SHOW_FILE = os.path.join(tmp, "facts"), os.path.join(tmp, "show")
+    FACTS_FILE, HISTORY_FILE = os.path.join(FACTS_DIR, "eyegor_facts.json"), os.path.join(FACTS_DIR, "eyegor_log.csv")
+    lines, failed = [f"Eyegor {VERSION} on {platform.platform()}"], 0
+
+    def check(name, fn):
+        nonlocal failed
+        try:
+            result = fn()
+            ok = result is not False
+        except Exception:
+            ok, result = False, traceback.format_exc()
+        failed += not ok
+        lines.append(f"{'PASS' if ok else 'FAIL'} {name}" + (f": {result}" if not isinstance(result, bool) else ""))
+
+    def web():
+        try:
+            return f"latest release {fetch_latest_release()['tag']}"
+        except urllib.error.HTTPError as ex:    # reached GitHub securely, but over its hourly limit
+            return f"reached GitHub, HTTP {ex.code}"
+
+    pet = []
+    check("starts", lambda: pet.append(Eyegor()) or True)
+    if pet:
+        e = pet[0]
+
+        def run(seconds):
+            end = time.time() + seconds
+            while time.time() < end:
+                e.root.update()
+                time.sleep(0.01)
+
+        def draw_all():
+            n = 0
+            for look in LOOKS:
+                for outfit in OUTFITS:
+                    e.s.update(look=look, outfit=outfit)
+                    for a in ("idle", "walk", "spin", "dance", "celebrate", "trip", "sneeze", "roll", "look",
+                              "sleep", "wake", "boop", "sad", "alert", "beg", "read", "sip", "wave", "juggle",
+                              "stretch", "skate"):
+                        e.start(a, 100)
+                        e.at = 40
+                        e.draw()
+                        n += 1
+            e.s.update(look="classic", outfit="none")
+            e.start("idle", 200)
+            return f"{n} drawings"
+
+        def hide_and_show():
+            e.hide_until = time.time() + 1.5
+            run(2.2)
+            gone = e.root.state() == "withdrawn"
+            run(3.5)
+            return gone and e.root.state() == "normal"
+        check("runs for 3 seconds", lambda: run(3))
+        check("is on screen", lambda: e.root.winfo_viewable() == 1 and f"{e.root.geometry()}, screens {len(monitors(e.root))}")
+        check("draws every character, outfit and action", draw_all)
+        check("reads idle time", lambda: f"{idle_seconds():.1f} s")
+        check("water reminder and done", lambda: (e.remind("water"), run(1), e.ack("water"), e.s["water_today"] == 1)[-1])
+        check("hides and comes back", hide_and_show)
+        check("menus", lambda: e.settings_menu(e.root) is not None)
+        check("About window", lambda: (e.open_about(), run(0.5), bool(e.about_win.winfo_exists()))[-1])
+        check("log window and file", lambda: (e.open_log(), run(0.3), os.path.exists(HISTORY_FILE))[-1])
+        check("logo", lambda: getattr(e, "_logo", None) is not None)
+        check("saves settings", lambda: (e.save(), os.path.exists(DATA_FILE))[-1])
+        check("secure connection to GitHub", web)
+        check("no errors logged", lambda: not os.path.exists(LOG_FILE) or open(LOG_FILE, encoding="utf-8").read() and False)
+        e.root.destroy()
+    lines.append(f"{failed} failed")
+    with open(report, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    shutil.rmtree(tmp, ignore_errors=True)
+    return failed
+
+
 if __name__ == "__main__":
+    if "--self-test" in sys.argv:
+        sys.exit(min(1, self_test(sys.argv[sys.argv.index("--self-test") + 1])))
     ok = wait_for_single_instance(20) if "--after-update" in sys.argv else not already_running()
     if ok:
         Eyegor().run()
+    else:                                       # already running: ask that one to come out of hiding
+        open(SHOW_FILE, "w").close()
