@@ -11,7 +11,7 @@ const LOOKS = {
   zombie:["Up all night","#b7c94a","#6f7c20","#dfe99a","#f4f1d2","#7a6f8f","#4a4259","small"]
 };
 const OUTFITS = {none:"Nothing",glasses:"Glasses",grad:"Graduation cap",tophat:"Top hat",party:"Party hat",bow:"Bow tie",scarf:"Scarf"};
-const LINE="#7d7f99",VEIN="#f28ca0",LID="#f9cfd6",LEG="#5a5a6e",BLUSH="#ffb7c5",INK="#2d2d2d",WATER="#5bc0eb";
+const LINE="#7d7f99",VEIN="#f28ca0",LID="#f9cfd6",LEG="#8d90a8",BROW="#c3cedb",BLUSH="#ffb7c5",INK="#2d2d2d",WATER="#5bc0eb";
 const {sin,cos,PI,abs,max,min,hypot}=Math, pick=a=>a[Math.random()*a.length|0];
 
 /* Draw one Eyegor with its feet at (0,0). o: look, outfit, f(acing), sx, sy, tilt, step, bob, eyes, gaze:[x,y], t, extra */
@@ -41,8 +41,8 @@ function draw(c,o){
   if(back)ell(0,by,5,5,VEIN);
   const outfit=()=>{
     const top=-ry,P=(...v)=>{const r=[];for(let i=0;i<v.length;i+=2)r.push(rot(v[i]*rx/28,by+v[i+1]));return r};
-    if(fit==="grad"){path(P(-13,top+7,13,top+7,13,top-3,-13,top-3),"#2b2f3a",0,0,1);path(P(-24,top-4,0,top-12,24,top-4,0,top+3),"#3a3f4d","#1c1f27",1,1);path(P(0,top-5,18,top-2,19,top+9),0,"#e8b931",2)}
-    if(fit==="tophat"){path(P(-12,top+4,12,top+4,14,top-17,-14,top-17),"#2b2b35",0,0,1);path(P(-12,top+2,12,top+2,13,top-4,-13,top-4),"#c0392b",0,0,1);path(P(-21,top+4,21,top+4),0,"#2b2b35",4)}
+    if(fit==="grad"){path(P(-13,top+7,13,top+7,13,top-3,-13,top-3),"#3a4054","#8a92a8",1,1);path(P(-24,top-4,0,top-12,24,top-4,0,top+3),"#4b5268","#8a92a8",1,1);path(P(0,top-5,18,top-2,19,top+9),0,"#e8b931",2)}
+    if(fit==="tophat"){path(P(-12,top+4,12,top+4,14,top-17,-14,top-17),"#3d4155","#8a92a8",1,1);path(P(-12,top+2,12,top+2,13,top-4,-13,top-4),"#c0392b",0,0,1);path(P(-21,top+4,21,top+4),0,"#8a92a8",4)}
     if(fit==="party"){path(P(-13,top+4,13,top+4,0,top-20),"#ff8fb1","#c75a80",1,1);path(P(-9,top-2,9,top-5),0,"#ffe66d",3);ell(...P(0,top-20)[0],4,4,"#ffe66d")}
     if(fit==="bow"){const y=ry*.86;path(P(0,y,-13,y-7,-13,y+7),"#c0392b","#7e1f15",1,1);path(P(0,y,13,y-7,13,y+7),"#c0392b","#7e1f15",1,1);ell(...P(0,y)[0],3,3,"#7e1f15")}
     if(fit==="scarf"){const y=ry*.78;curve(P(-19,y-2,0,y+12,19,y-2),"#3a7ca5",8);path(P(-12*f,y+3,-17*f,y+17),0,"#2c6186",7)}
@@ -68,14 +68,14 @@ function draw(c,o){
   outfit();
   if((eyes==="wide"||eyes==="puppy")&&!["grad","tophat","party"].includes(fit)){
     const b=by-ry-7,p=eyes==="wide"?[[-13,b+1],[0,b-7],[13,b+1]]:f>0?[[-13,b-3],[0,b-1],[13,b+4]]:[[-13,b+4],[0,b-1],[13,b-3]];
-    curve(p.map(q=>rot(...q)),INK,3);
+    curve(p.map(q=>rot(...q)),BROW,3);
   }
   const head=gy-17-56*sy,note=(s,x,y,size,col)=>{c.font=`700 ${size}px Lexend,sans-serif`;c.textAlign="center";c.fillStyle=col;c.fillText(s,x,y)};
-  if(o.extra==="pin"){path([[-22,head+6],[-17,head+14]],0,"#666",2);ell(-26,head+2,5.5,5.5,"#e74c3c","#a93226",1.5)}
-  if(o.extra==="zzz")for(let i=0;i<3;i++){const p=(t*.5+i*25)%75;note("z",30+p*.4,head-p*.5,12+i*3,"#4d6190")}
-  if(o.extra==="notes"||o.extra==="hearts")for(let i=0;i<2;i++){const p=(t+i*30)%60;note(o.extra==="notes"?"♪":"♥",(i?-40:40)+sin(p*.2)*5,head+10-p*.5,18,o.extra==="notes"?"#7a5cff":"#ff6b8b")}
+  if(o.extra==="pin"){path([[-22,head+6],[-17,head+14]],0,"#9aa3b0",2);ell(-26,head+2,5.5,5.5,"#e74c3c","#a93226",1.5)}
+  if(o.extra==="zzz")for(let i=0;i<3;i++){const p=(t*.5+i*25)%75;note("z",30+p*.4,head-p*.5,12+i*3,"#9db2dc")}
+  if(o.extra==="notes"||o.extra==="hearts")for(let i=0;i<2;i++){const p=(t+i*30)%60;note(o.extra==="notes"?"♪":"♥",(i?-40:40)+sin(p*.2)*5,head+10-p*.5,18,o.extra==="notes"?"#a896ff":"#ff8aa3")}
   if(o.extra==="water"){const y=head+18+sin(t*.2)*3;path([[48,y-12],[41,y],[55,y]],WATER,0,0,1);ell(48,y,7,7,WATER)}
-  if(o.extra==="walk")note("!",48,head+20+sin(t*.3)*3,24,"#e2571a");
+  if(o.extra==="walk")note("!",48,head+20+sin(t*.3)*3,24,"#ff9a6b");
 }
 
 const dpr=min(2,devicePixelRatio||1), still=matchMedia("(prefers-reduced-motion: reduce)");
