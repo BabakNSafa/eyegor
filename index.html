@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Eyegor: a walking eyeball that reminds you to take breaks</title>
+<meta name="description" content="A free desktop pet for Windows, macOS and Linux. It walks along your taskbar and reminds you to drink water and get up from your desk.">
+<link rel="canonical" href="https://eyegor.netlify.app/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Eyegor, the walking-eyeball break buddy">
+<meta property="og:description" content="A free desktop pet that reminds you to drink water and get up from your desk.">
+<meta property="og:url" content="https://eyegor.netlify.app/">
+<meta property="og:image" content="https://eyegor.netlify.app/share.png">
+<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="An eye chart spelling Eyegor beside a cartoon eyeball with legs">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#deeffb">
+<link rel="icon" href="icon.png">
+<link rel="preload" href="fonts/optician-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script src="eyegor.js" defer></script>
+</head>
+<body>
+<header class="hero">
+  <div class="wrap">
+    <h1 class="chart" aria-label="Eyegor">
+      <span class="l1">E</span><span class="l2">YE</span><span class="l3">GOR</span>
+      <span class="l4">DRINKWATER</span><span class="l5">GETUPANDWALK</span><span class="l6">LOOKSOMEWHEREFAR</span><span class="l7">IFYOUCANREADTHISTAKEABREAK</span>
+    </h1>
+    <div class="pitch">
+      <p class="lead">A small eyeball with legs that lives on your taskbar and gets you to take breaks.</p>
+      <p>Eyegor strolls about while you work. Every so often it asks you to drink some water, or to get up and walk. It's free and open source.</p>
+      <p class="actions"><a class="btn" id="get" href="https://github.com/BabakNSafa/eyegor/releases/latest/download/Eyegor-Windows.zip">Download for Windows</a>
+      <a href="#install">Windows, Mac and Linux</a></p>
+      <p class="hint">Eyegor is at the bottom of this page. Click it, double-click it, or pick it up and throw it.</p>
+    </div>
+  </div>
+</header>
+
+<main>
+<section class="wrap">
+  <h2>It asks nicely, then less nicely</h2>
+  <p class="intro">These are the starting settings. You can change how often it asks.</p>
+  <ol class="line">
+    <li><canvas data-pose="water" aria-hidden="true"></canvas><h3>30 minutes of work</h3><p>It hops and asks you to drink some water. Click it when you have.</p></li>
+    <li><canvas data-pose="walk" aria-hidden="true"></canvas><h3>50 minutes without a break</h3><p>It asks you to get up and walk. Five minutes away from the computer counts.</p></li>
+    <li><canvas data-pose="beg" aria-hidden="true"></canvas><h3>90 seconds of being ignored</h3><p>It follows your cursor around with puppy eyes.</p></li>
+    <li><canvas data-pose="sulk" aria-hidden="true"></canvas><h3>6 minutes of being ignored</h3><p>It gives up, and asks again 10 minutes later.</p></li>
+  </ol>
+  <p>On Windows and Linux it hides by itself during slide shows, full-screen video and games. It can't tell when you're sharing your screen, so choose “Hide for a while” first.</p>
+</section>
+
+<section class="sky">
+  <div class="wrap">
+    <h2>Dress it</h2>
+    <p class="intro">Pick one and look down.</p>
+    <fieldset><legend>Character</legend><div class="rack" id="looks"></div></fieldset>
+    <fieldset><legend>Outfit</legend><div class="rack" id="outfits"></div></fieldset>
+    <h3 class="hol">It also dresses up for eleven occasions a year</h3>
+  </div>
+  <div class="strip" tabindex="0" role="region" aria-label="Holiday costumes, scrolls sideways"><img src="holidays.webp" width="1408" height="220" loading="lazy" alt="Eleven Eyegors dressed for New Year, Valentine's Day, St. Patrick's Day, Nowruz, Easter, Earth Day, Independence Day, World Sight Day, Halloween, Thanksgiving and Christmas"></div>
+</section>
+
+<section class="wrap">
+  <h2>It reads papers, too</h2>
+  <p class="intro">Between reminders, Eyegor shares short research findings, each with its source. Four of the nine it ships with:</p>
+  <dl class="papers">
+    <div><dt>Blink rate dropped about 5-fold while people used a screen.</dt><dd><a href="https://doi.org/10.1097/00006324-199111000-00010">Patel et al., Optometry and Vision Science, 1991</a></dd></div>
+    <div><dt>Two weeks of 20-20-20 break reminders reduced digital eye strain and dry eye symptoms.</dt><dd><a href="https://doi.org/10.1016/j.clae.2022.101744">Talens-Estarelles et al., Contact Lens and Anterior Eye, 2023</a></dd></div>
+    <div><dt>2-minute walks every 20 minutes lowered blood sugar and insulin after a meal, compared with sitting still.</dt><dd><a href="https://doi.org/10.2337/dc11-1931">Dunstan et al., Diabetes Care, 2012</a>. 19 adults aged 45–65 with overweight or obesity.</dd></div>
+    <div><dt>Micro-breaks boost vigor and reduce fatigue. The effects are small, and overall performance didn't change significantly.</dt><dd><a href="https://doi.org/10.1371/journal.pone.0272460">Albulescu et al., PLoS One, 2022</a>. Meta-analysis.</dd></div>
+  </dl>
+  <p>Each reference was matched to its PubMed record. The one-line findings summarize abstracts, not full papers. <a href="https://github.com/BabakNSafa/eyegor/blob/main/docs/RESEARCH.md">See the full list</a>. Eyegor itself hasn't been tested in a study, and it isn't medical advice.</p>
+</section>
+
+<section class="wrap" id="install">
+  <h2>Get Eyegor</h2>
+  <div role="tablist" aria-label="Your computer" class="tabs">
+    <button role="tab" id="t0" aria-controls="p0" data-zip="https://github.com/BabakNSafa/eyegor/releases/latest/download/Eyegor-Windows.zip">Windows</button>
+    <button role="tab" id="t1" aria-controls="p1" data-zip="https://github.com/BabakNSafa/eyegor/releases/latest/download/Eyegor-macOS.zip">Mac</button>
+    <button role="tab" id="t2" aria-controls="p2" data-zip="https://github.com/BabakNSafa/eyegor/releases/latest/download/Eyegor-Linux.zip">Linux</button>
+  </div>
+  <div role="tabpanel" id="p0" aria-labelledby="t0">
+    <p><a href="https://github.com/BabakNSafa/eyegor/releases/latest/download/Eyegor-Windows.zip">Download the zip</a>, unzip it and double-click <b>Eyegor.exe</b>. Or paste this into PowerShell:</p>
+    <div class="cmd"><code>irm https://raw.githubusercontent.com/BabakNSafa/eyegor/main/scripts/get-eyegor.ps1 | iex</code><button data-copy>Copy</button></div>
+    <p>Eyegor isn't code-signed yet, so Windows may say it protected your PC. Choose <b>More info</b>, then <b>Run anyway</b>.</p>
+  </div>
+  <div role="tabpanel" id="p1" aria-labelledby="t1">
+    <p>For Apple Silicon. <a href="https://github.com/BabakNSafa/eyegor/releases/latest/download/Eyegor-macOS.zip">Download the zip</a>, unzip it and drag <b>Eyegor.app</b> into Applications. Or paste this into Terminal:</p>
+    <div class="cmd"><code>curl -fsSL https://raw.githubusercontent.com/BabakNSafa/eyegor/main/scripts/get-eyegor.sh | sh</code><button data-copy>Copy</button></div>
+    <p>The app isn't signed by Apple. The first time, Control-click it and choose <b>Open</b>, then <b>Open</b> again. This is an early version: it passes automatic tests, but no person has used it on their own Mac yet.</p>
+  </div>
+  <div role="tabpanel" id="p2" aria-labelledby="t2">
+    <p>For 64-bit Intel and AMD, Ubuntu 22.04 or newer. <a href="https://github.com/BabakNSafa/eyegor/releases/latest/download/Eyegor-Linux.zip">Download the zip</a>, unzip it and run <b>Eyegor</b>. Or paste this into a terminal:</p>
+    <div class="cmd"><code>curl -fsSL https://raw.githubusercontent.com/BabakNSafa/eyegor/main/scripts/get-eyegor.sh | sh</code><button data-copy>Copy</button></div>
+    <p>This is an early version: it passes automatic tests, but no person has used it on their own Linux desktop yet.</p>
+  </div>
+  <h3>What it knows about you</h3>
+  <p>Eyegor sees when you last used the keyboard or mouse, never what you type or what's on your screen. Your settings and log stay on your computer. It goes online to check GitHub for updates and PubMed for papers, and sends nothing about you.</p>
+  <p>Found a bug, or tried it on a Mac or Linux? <a href="https://github.com/BabakNSafa/eyegor/issues/new/choose">Tell us on GitHub</a>.</p>
+</section>
+</main>
+
+<footer class="wrap">
+  <img src="safa-lab-logo.png" width="64" height="64" alt="Safa Lab logo">
+  <p>Made by Babak Safa, <a href="https://safaeyelab.com">Safa Lab</a>. The app and this page were built with AI assistance from Claude (Anthropic). <a href="https://github.com/BabakNSafa/eyegor">Source code</a> under the MIT License; the Safa Lab logo is not included. This page sets no cookies and has no trackers.</p>
+</footer>
+
+<div id="pet"><div id="bubble" role="status" hidden></div><canvas aria-hidden="true"></canvas><button aria-label="Boop Eyegor"></button></div>
+<div id="taskbar" role="toolbar" aria-label="Try Eyegor">
+  <button data-do="water">Water</button><button data-do="walk">Walk</button><button data-do="nap">Nap</button><button data-do="dance">Dance</button><button id="hold" aria-pressed="false">Stay put</button>
+</div>
+</body>
+</html>
