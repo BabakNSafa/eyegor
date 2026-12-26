@@ -1,7 +1,7 @@
 ﻿"""
 Eyegor - a little walking eyeball that wanders your desktop and reminds you
 to drink water and take walking breaks when you've been working too hard.
-Made by Babak Safa (Safa Lab). AI assistance: Claude Opus 5.5.
+Made by Babak Safa (Safa Lab). AI assistance: Claude Opus 5.5 and 5.6.
 
 Run:  pythonw eyegor.pyw      (Windows, no console window)
       python3 eyegor.pyw      (macOS / with console, for debugging)
@@ -32,7 +32,9 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 import zipfile
 import tkinter as tk
 from collections import deque
@@ -40,9 +42,9 @@ from datetime import date
 
 IS_WIN = sys.platform == "win32"
 IS_MAC = sys.platform == "darwin"
-VERSION = "1.5.0"
+VERSION = "1.5.1"
 MAKER = "Babak Safa (Safa Lab)"
-AI_HELP = "Claude Opus 5.5 (Anthropic)"
+AI_HELP = "Claude Opus 5.5 and 5.6 (Anthropic)"
 FROZEN = getattr(sys, "frozen", False)
 RES_DIR = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
 
@@ -224,9 +226,8 @@ def _ssl_context():
         return ssl.create_default_context()
 
 
-def _open_url(url, timeout=20):
-    req = urllib.request.Request(url, headers={"User-Agent": "Eyegor-updater",
-                                               "Accept": "application/vnd.github+json"})
+def _open_url(url, timeout=20, agent="Eyegor-updater", accept="application/vnd.github+json"):
+    req = urllib.request.Request(url, headers={"User-Agent": agent, "Accept": accept})
     return urllib.request.urlopen(req, timeout=timeout, context=_ssl_context())
 
 
@@ -455,6 +456,98 @@ def ensure_facts_file():
     return data
 
 
+# ---------------------------------------------------------------- manual PubMed search
+# "Look for new research now" asks PubMed (NCBI E-utilities) for recent trials and reviews. Only the fixed
+# search terms below are sent. Eyegor writes no summaries: it offers the paper's own title, and
+# nothing is shown until a person approves it.
+EUTILS = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/"
+SEARCH_TERMS = {
+    "eyes": '("digital eye strain"[ti] OR "computer vision syndrome"[ti] OR "20-20-20"[ti] '
+            'OR (myopia[ti] AND outdoor[ti]) OR (blink*[ti] AND (screen*[ti] OR computer*[ti] OR digital[ti])))',
+    "water": '((hydration[ti] OR dehydration[ti] OR "water intake"[ti] OR "drinking water"[ti]) '
+             'AND (cognit*[ti] OR mood[ti] OR attention[ti] OR memory[ti] OR fatigue[ti]))',
+    "walk": '("sedentary breaks"[ti] OR "breaking up sitting"[ti] OR "micro-breaks"[ti] OR microbreaks[ti] '
+            'OR "interrupting sitting"[ti] OR "prolonged sitting"[ti] OR (walking[ti] AND creativ*[ti]))',
+}
+SEARCH_FILTER = (' AND ("randomized controlled trial"[pt] OR "meta-analysis"[pt] OR "systematic review"[pt]'
+                 ' OR randomized[ti] OR randomised[ti] OR "meta-analysis"[ti] OR "systematic review"[ti])'
+                 ' AND hasabstract AND english[la] NOT (animals[mh] NOT humans[mh])'
+                 ' NOT (mice[ti] OR mouse[ti] OR rats[ti] OR rat[ti])'
+                 ' NOT "retracted publication"[pt] NOT preprint[pt]')
+SKIP_TYPES = {"retracted publication", "retraction of publication", "expression of concern", "preprint",
+              "letter", "editorial", "comment", "case reports", "news", "published erratum",
+              "clinical trial protocol"}
+MAX_TITLE = 170          # longer titles don't fit the speech bubble, and are skipped rather than cut
+PER_TOPIC = 2
+
+
+def _pubmed(tool, **params):
+    params.update(db="pubmed", tool="eyegor")
+    url = EUTILS + tool + "?" + urllib.parse.urlencode(params)
+    with _open_url(url, timeout=30, agent="Eyegor", accept="*/*") as r:
+        return r.read()
+
+
+def _plain(el):
+    return " ".join("".join(el.itertext()).split()) if el is not None else ""
+
+
+def parse_pubmed(xml_bytes, topic):
+    """Turn PubMed records into pending findings, skipping any that fail a check."""
+    out = []
+    for art in ET.fromstring(xml_bytes).iter("PubmedArticle"):
+        a = art.find("MedlineCitation/Article")
+        if a is None:
+            continue
+        types = {_plain(t).lower() for t in a.iter("PublicationType")}
+        notes = {c.get("RefType", "") for c in art.iter("CommentsCorrections")}
+        title = _plain(a.find("ArticleTitle")).rstrip(".")
+        if (types & SKIP_TYPES or notes & {"RetractionIn", "ExpressionOfConcernIn"}
+                or title.lower().startswith(("retracted", "[")) or "protocol" in title.lower()
+                or not title or len(title) > MAX_TITLE):
+            continue
+        doi = next((_plain(i) for i in art.findall("PubmedData/ArticleIdList/ArticleId")
+                    if i.get("IdType") == "doi"), "")
+        names = [_plain(x.find("LastName")) or _plain(x.find("CollectiveName"))
+                 for x in a.findall("AuthorList/Author")]
+        journal = _plain(a.find("Journal/ISOAbbreviation"))
+        y = re.search(r"\d{4}", _plain(a.find("Journal/JournalIssue/PubDate")))
+        parts = a.findall("Abstract/AbstractText")
+        if not (doi and names and names[0] and journal and y and parts):
+            continue
+        who = names[0] if len(names) == 1 else " & ".join(names) if len(names) == 2 else names[0] + " et al."
+        ending = next((_plain(x) for x in parts if "CONCLUSION" in (x.get("Label") or "").upper()), "")
+        if not ending:
+            ending = " ".join(re.split(r"(?<=[.!?])\s+", _plain(parts[-1]))[-2:])
+        out.append({
+            "topic": topic, "kind": "paper", "text": f'Worth a read: "{title}"',
+            "cite": f"{who}, {journal} {y.group()}", "doi": doi,
+            "pmid": _plain(art.find("MedlineCitation/PMID")), "status": "pending",
+            "source": "manual-search", "added": date.today().isoformat(), "abstract_ending": ending,
+            "checked": "Title, authors, journal, year and DOI copied from the PubMed record; not marked as "
+                       "retracted in PubMed. Eyegor wrote no summary and nobody has read the paper yet."})
+    return out
+
+
+def search_pubmed(topics, known_dois):
+    """Newest papers from the last 5 years that aren't in the facts file yet."""
+    found, seen = [], {d.lower() for d in known_dois}
+    for n, topic in enumerate(topics):
+        if n:
+            time.sleep(0.5)                     # NCBI allows 3 requests a second
+        ids = json.loads(_pubmed("esearch.fcgi", term=SEARCH_TERMS[topic] + SEARCH_FILTER, retmode="json",
+                                 retmax=60, sort="pub_date", datetype="pdat",
+                                 reldate=5 * 365))["esearchresult"]["idlist"]
+        if not ids:
+            continue
+        time.sleep(0.5)
+        new = [f for f in parse_pubmed(_pubmed("efetch.fcgi", id=",".join(ids), retmode="xml"), topic)
+               if f["doi"].lower() not in seen][:PER_TOPIC]
+        seen.update(f["doi"].lower() for f in new)
+        found += new
+    return found
+
+
 CHATTER_GAP = {"quiet": None, "normal": (180, 420), "chatty": (60, 150)}
 
 BOOPS = ["Boop!", "Hehe!", "That tickles!", "Hi hi!", "Eyegor!", "<3", "Again! Again!"]
@@ -524,6 +617,8 @@ class Eyegor:
         self.eye_elapsed = 0
         self._menu_vars = []
         self.update_q = queue.Queue()
+        self.search_q = queue.Queue()
+        self.search_busy = False
         self.update_busy = False
         self.update_info = None          # newest release, when it is newer than this copy
         self.update_manual = False
@@ -738,7 +833,54 @@ class Eyegor:
         pool = self.approved(topic)
         f = random.choice([x for x in pool if x is not self.last_fact] or pool)
         self.last_fact = f
-        self.say("Research says: " + self.fact_text(f), 12)
+        self.say(("" if f.get("kind") == "paper" else "Research says: ") + self.fact_text(f), 12)
+
+    def search_now(self, topic=None):
+        """Menu: look for new papers on PubMed. Results wait for review like any other finding."""
+        if self.search_busy:
+            self.say("I'm still looking!", 2)
+            return
+        self.search_busy = True
+        self.reload_facts()
+        known = [f.get("doi", "") for f in self.facts_data["facts"]]
+        topics = [topic] if topic else list(SEARCH_TERMS)
+
+        def work():
+            try:
+                self.search_q.put(search_pubmed(topics, known))
+            except Exception:
+                self.search_q.put(None)
+        threading.Thread(target=work, daemon=True).start()
+        self.say("Let me look through PubMed...", 20)
+        self.root.after(300, self.poll_search)
+
+    def poll_search(self):
+        try:
+            found = self.search_q.get_nowait()
+        except queue.Empty:
+            self.root.after(300, self.poll_search)
+            return
+        self.search_busy = False
+        if found is None:
+            self.say("I couldn't reach PubMed. Maybe later?", 4)
+            return
+        data = read_facts_file()                # re-read: the daily refresh may have written meanwhile
+        have = {f.get("doi", "").lower() for f in data["facts"]}
+        found = [f for f in found if f["doi"].lower() not in have]
+        data["facts"] += found
+        data["last_refresh"] = date.today().isoformat()
+        try:
+            write_facts_file(data)
+        except OSError:
+            self.say("I found something but couldn't save it.", 4)
+            return
+        self.facts_data, self.facts_mtime = data, self.file_mtime()
+        self.told_pending = len(self.pending())
+        if found:
+            self.say(f"I found {len(found)} new paper{'s' if len(found) != 1 else ''}! Have a look.", 5)
+            self.open_review()
+        else:
+            self.say("Nothing new on PubMed right now.", 4)
 
     def open_source(self):
         if self.last_fact:
@@ -888,6 +1030,11 @@ class Eyegor:
                              ("walk", "About walking and breaks"), (None, "Surprise me")):
             sci.add_command(label=label, command=lambda t=topic: self.tell_fact(t))
         sci.add_separator()
+        look = tk.Menu(sci, tearoff=0)
+        for topic, label in ((None, "All topics"), ("eyes", "Eyes and screens"), ("water", "Water"),
+                             ("walk", "Walking and breaks")):
+            look.add_command(label=label, command=lambda t=topic: self.search_now(t))
+        sci.add_cascade(label="Look for new research now (PubMed)", menu=look)
         n = len(self.pending())
         sci.add_command(label=f"Review new research ({n} waiting)" if n else "Review new research (none waiting)",
                         command=self.open_review)
@@ -1080,7 +1227,8 @@ class Eyegor:
           "It never sees what you type, which apps you use, or anything on screen.")
         B("Nothing about you is sent anywhere. Eyegor goes online only to check GitHub for a new "
           "version (at most once a day, and never if you set Settings > Updates to \"Never check\"), "
-          "to download an update you allow, and when you click a link, which opens in your browser.")
+          "to download an update you allow, to search PubMed when you choose \"Look for new research now\" "
+          "(only fixed search terms are sent), and when you click a link, which opens in your browser.")
         B(f"Settings and counts: {DATA_FILE}")
         B(f"Research facts: {FACTS_FILE}")
 
@@ -1127,11 +1275,11 @@ class Eyegor:
         todo = self.pending()
         if not todo:
             t.insert("end", "Nothing waiting for review.\n", "h2")
-            t.insert("end", "The daily refresh adds new findings here. "
-                     "Eyegor only shares a finding after you approve it.\n", "small")
+            t.insert("end", "To look for some, right-click Eyegor > Tell me some research > "
+                     "Look for new research now. Eyegor only shares a finding after you approve it.\n", "small")
             t.config(state="disabled")
             return
-        t.insert("end", "Before approving, open the source and check that the summary matches the paper. "
+        t.insert("end", "Before approving, open the source and check that the text below matches the paper. "
                  "Approved findings join Eyegor's chatter; rejected ones are never shown.\n", "small")
         for f in todo:
             t.insert("end", TOPIC_NAMES.get(f.get("topic"), "Other") + "\n", "h3")
@@ -1139,6 +1287,8 @@ class Eyegor:
             t.insert("end", f.get("cite", "") + "  ", "cite")
             self._link(t, "doi:" + f.get("doi", ""), "https://doi.org/" + f.get("doi", ""))
             t.insert("end", "\n")
+            if f.get("abstract_ending"):
+                t.insert("end", "From the abstract: " + f["abstract_ending"] + "\n", "cite")
             if f.get("checked"):
                 t.insert("end", "Check: " + f["checked"] + "\n", "small")
             row = tk.Frame(t, bg="white")
@@ -1480,6 +1630,9 @@ class Eyegor:
     def draw(self):
         c = self.c
         c.delete("all")
+        # Tk repaints only the area it thinks the old shapes covered, and it underestimates the
+        # eyeball's outline, which left a trail. Re-applying an option repaints the whole canvas.
+        c.configure(bg=c["bg"])
         t, a, p = self.t, self.action, self.at
         cx, gy = self.pcx, self.pgy
         sx = sy = 1.0

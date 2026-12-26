@@ -3,7 +3,7 @@
 </p>
 
 <h1 align="center">Eyegor</h1>
-<p align="center"><b>The walking-eyeball break buddy</b><br>Made by <b>Babak Safa</b> (Safa Lab)<br><sub>AI assistance: Claude Opus 5.5</sub></p>
+<p align="center"><b>The walking-eyeball break buddy</b><br>Made by <b>Babak Safa</b> (Safa Lab)<br><sub>AI assistance: Claude Opus 5.5 and 5.6</sub></p>
 
 <p align="center">
   <img src="assets/eyegor-icon.png" alt="Eyegor, a cartoon eyeball with legs and red sneakers" width="120">
@@ -106,6 +106,7 @@ Eyegor's reminders and chatter include short findings, each with its source. The
 
 - Every reference was checked against its **PubMed** record (title, authors, year, DOI). The full list, with DOI links, is in **[docs/RESEARCH.md](docs/RESEARCH.md)**.
 - Each finding summarizes the paper's **abstract**. The full papers were not read.
+- **Look for new research now** (right-click → Tell me some research) searches PubMed for recent trials and reviews and adds up to 2 papers per topic. It offers each paper's own title, not a summary, and waits for your approval.
 - A **daily refresh** can add new findings. New findings arrive as *pending* and Eyegor only shares them **after you approve them** (right-click → Tell me some research → Review new research). See **[docs/DAILY_RESEARCH_REFRESH.md](docs/DAILY_RESEARCH_REFRESH.md)**.
 
 Eyegor is a friendly nudge, **not medical advice**.
@@ -115,7 +116,7 @@ Eyegor is a friendly nudge, **not medical advice**.
 ## Privacy
 
 - Eyegor only asks the operating system **when** the keyboard or mouse was last used (Windows: `GetLastInputInfo`, macOS: `CGEventSourceSecondsSinceLastEventType`). It never sees **what** you type, which apps you use, or anything on your screen.
-- It sends nothing about you over the network. It contacts GitHub only to check for updates (at most once a day, or never if you choose) and to download an update. Clicking a source link opens the DOI in your browser.
+- It sends nothing about you over the network. It contacts GitHub only to check for updates (at most once a day, or never if you choose) and to download an update. It contacts PubMed only when you choose **Look for new research now**, and sends only fixed search terms. Clicking a source link opens the DOI in your browser.
 - Your settings and counts stay on your computer:
   - Windows: `eyegor_data.json` next to `Eyegor.exe`.
   - macOS: `~/Library/Application Support/Eyegor/`.
@@ -150,11 +151,11 @@ Open an Issue for bugs or ideas (Mac testers especially welcome!), or make a bra
 
 **Made by Babak Safa (Safa Lab).**
 
-<sub>AI assistance: Claude Opus 5.5 (Anthropic).</sub>
+<sub>AI assistance: Claude Opus 5.5 and 5.6 (Anthropic).</sub>
 
 ### AI use statement
 
-Eyegor was built with AI assistance from **Claude Opus 5.5** (Anthropic), used through Claude Code. Babak Safa came up with the idea, directed the design, and tested and accepted each version. Claude was used for:
+Eyegor was built with AI assistance from **Claude Opus 5.5 and 5.6** (Anthropic), used through Claude Code. Babak Safa came up with the idea, directed the design, and tested and accepted each version. Claude was used for:
 
 - **Code:** writing and revising the app, the installer and the build scripts.
 - **Documentation:** drafting this README and the guides in `docs/`.

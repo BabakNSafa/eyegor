@@ -31,7 +31,8 @@ Eyegor is a small cartoon eyeball with legs. It lives on your desktop and looks 
 - **I drank water / I took a walk:** log it any time, even without a reminder.
 - **Snooze reminders.**
 - **Tell me some research:** a finding about eyes and screens, water, walking and breaks, or a surprise one.
-  - **Review new research:** approve or reject new findings from the daily refresh.
+  - **Look for new research now (PubMed):** searches all topics or just one, then opens the review window if it finds something.
+  - **Review new research:** approve or reject new findings from your searches or the daily refresh.
   - **See all research:** opens the About page.
   - **Open source:** opens the paper behind the last finding (DOI link).
 - **Stay put (double-click me):** tick to keep Eyegor where it is.

@@ -7,7 +7,16 @@ Eyegor reads its research findings from a JSON file:
 
 On first run, Eyegor writes its built-in findings there. Eyegor checks the file every minute while it runs.
 
-## How new findings arrive
+## Search from inside Eyegor
+
+Choose **right-click → Tell me some research → Look for new research now (PubMed)**, for all topics or just one. This needs no Claude account:
+
+- It looks for randomized trials, systematic reviews and meta-analyses from the last 5 years and adds up to 2 new papers per topic as *pending*.
+- It skips papers already in the file, papers PubMed marks as retracted or under an expression of concern, preprints, letters, editorials, case reports and study protocols.
+- The title, authors, journal, year and DOI are copied from the PubMed record. Eyegor writes no summary. The review window shows the end of the abstract to help you decide.
+- The search matches words in titles, so some results may be off-topic. Reject those and they won't come back.
+
+## How new findings arrive from the daily refresh
 
 This is **optional**. Without it, Eyegor uses the findings it ships with. If you use Claude with a PubMed connector, you can set up a daily scheduled task (for example in the Claude desktop app under *Scheduled*) using the instructions in [`scripts/daily-research-refresh-prompt.md`](../scripts/daily-research-refresh-prompt.md). Each run:
 
@@ -39,7 +48,7 @@ This follows the lab's research-integrity rules: an automated search can find an
       "doi": "10.xxxx/xxxxx",
       "pmid": "12345678",
       "status": "pending",              // pending | approved | rejected
-      "source": "daily-search",         // or built-in
+      "source": "daily-search",         // or manual-search, or built-in
       "added": "2026-12-27",
       "checked": "PubMed record matched (title, first author, year, journal, DOI); not retracted per PubMed; summary from abstract only",
       "reviewed": "2026-12-28"          // set when you approve or reject
