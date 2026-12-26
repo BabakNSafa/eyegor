@@ -1,7 +1,7 @@
 ﻿"""
 Eyegor - a little walking eyeball that wanders your desktop and reminds you
 to drink water and take walking breaks when you've been working too hard.
-Made by Babak Safa (Safa Lab), with AI assistance from Claude Opus 5.5.
+Made by Babak Safa (Safa Lab). AI assistance: Claude Opus 5.5.
 
 Run:  pythonw eyegor.pyw      (Windows, no console window)
       python3 eyegor.pyw      (macOS / with console, for debugging)
@@ -843,7 +843,7 @@ class Eyegor:
         t.tag_bind(tag, "<Button-1>", lambda e, u=url: webbrowser.open(u))
 
     def _header(self, win, subtitle):
-        hc = tk.Canvas(win, width=520, height=106, bg="#eef7fc", highlightthickness=0)
+        hc = tk.Canvas(win, width=520, height=124, bg="#eef7fc", highlightthickness=0)
         hc.pack(fill="x")
         cx, cy = 60, 46
         hc.create_oval(cx - 32, cy - 32, cx + 32, cy + 32, fill=BALL, outline=BALL_LINE, width=3)
@@ -855,7 +855,8 @@ class Eyegor:
             hc.create_oval(cx + k * 11 - 6, cy + 41, cx + k * 11 + 8, cy + 48, fill=SHOE, outline=SHOE_DARK)
         hc.create_text(112, 32, text="Eyegor", anchor="w", font=(UI_FONT, 22, "bold"), fill=IRIS_DARK)
         hc.create_text(114, 64, text=subtitle, anchor="w", font=(UI_FONT, 10, "italic"), fill="#666")
-        hc.create_text(114, 88, text="Made by " + MAKER + " with Claude Opus 5.5", anchor="w", font=(UI_FONT, 9, "bold"), fill="#3a7ca5")
+        hc.create_text(114, 87, text="Made by " + MAKER, anchor="w", font=(UI_FONT, 9, "bold"), fill="#3a7ca5")
+        hc.create_text(114, 104, text="AI assistance: " + AI_HELP, anchor="w", font=(UI_FONT, 8), fill="#9aa5ad")
         try:
             if not getattr(self, "_logo", None):
                 self._logo = tk.PhotoImage(file=resource("assets", "safa-lab-logo-small.png"))
@@ -936,8 +937,9 @@ class Eyegor:
         B("Only one Eyegor runs at a time. To stop it starting at login, untick "
           "Settings > Start Eyegor " + ("with Windows." if IS_WIN else "at login."))
         t.insert("end", "Credits\n", "h2")
-        t.insert("end", f"Made by {MAKER}, with AI assistance from {AI_HELP}. ", "small")
-        t.insert("end", "Research summaries were drafted with Claude and checked against PubMed.\n", "small")
+        t.insert("end", f"Made by {MAKER}.\n")
+        t.insert("end", f"AI assistance: {AI_HELP}. Research summaries were drafted with Claude "
+                 "and checked against PubMed.\n", "small")
         t.config(state="disabled")
 
     def open_review(self):

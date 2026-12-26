@@ -3,7 +3,7 @@
 </p>
 
 <h1 align="center">Eyegor</h1>
-<p align="center"><b>The walking-eyeball break buddy</b><br>Made by <b>Babak Safa</b> (Safa Lab) with AI assistance from <b>Claude Opus 5.5</b></p>
+<p align="center"><b>The walking-eyeball break buddy</b><br>Made by <b>Babak Safa</b> (Safa Lab)<br><sub>AI assistance: Claude Opus 5.5</sub></p>
 
 <p align="center">
   <img src="assets/eyegor-icon.png" alt="Eyegor, a cartoon eyeball with legs and red sneakers" width="120">
@@ -120,7 +120,9 @@ Lab members: open an Issue for bugs or ideas (Mac testers especially welcome!), 
 
 ## Credits
 
-**Made by Babak Safa (Safa Lab), with AI assistance from Claude Opus 5.5 (Anthropic).** The research summaries were drafted with AI assistance and checked against PubMed, and a lab member reviews them before they're shared. The logo shows the lab's own iris images.
+**Made by Babak Safa (Safa Lab).**
+
+<sub>AI assistance: Claude Opus 5.5 (Anthropic).</sub> The research summaries were drafted with AI assistance and checked against PubMed, and a lab member reviews them before they're shared. The logo shows the lab's own iris images.
 
 ## License
 

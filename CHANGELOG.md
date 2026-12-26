@@ -4,7 +4,7 @@
 - Calmer: taskbar-only is the default again, with longer rests, short slow strolls and rare antics.
 - Double-click to make Eyegor stay put (red pin); one click sets it free.
 - macOS support (port, untested on hardware).
-- Safa Lab logo in the About page; credit: made by Babak Safa (Safa Lab) with AI assistance from Claude Opus 5.5.
+- Safa Lab logo in the About page; credit: made by Babak Safa (Safa Lab); AI assistance: Claude Opus 5.5.
 - README, user guide, research list and developer docs; GitHub Actions builds for Windows and macOS.
 
 ## 1.3
