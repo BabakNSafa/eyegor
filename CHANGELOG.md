@@ -1,5 +1,13 @@
 # Changelog
 
+Full release notes for each version are in [`release-notes/`](release-notes/).
+
+## 1.5.0 (2026-12-26)
+- Updates from inside the app: install automatically, ask first (default) or never check; "Check for updates now". Downloads are verified against GitHub's SHA-256 checksum.
+- One-line install for Windows (PowerShell) and macOS (Terminal).
+- Demo GIF on the project page, rendered from Eyegor's own drawing code.
+- AI use statement; privacy text explains when Eyegor goes online.
+
 ## 1.4.1 (2026-12-26)
 - MIT License (the Safa Lab logo is excluded); license shown on the About page and shipped in the Windows zip.
 - Credit: made by Babak Safa (Safa Lab), with AI assistance as a secondary line.

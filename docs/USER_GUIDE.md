@@ -37,6 +37,7 @@ Eyegor is a small cartoon eyeball with legs. It lives on your desktop and looks 
 - **Stay put (double-click me):** tick to keep Eyegor where it is.
 - **Do something silly!**
 - **Settings:** see the next section.
+- **Update to Eyegor x.y...:** appears when a new version is out.
 - **About Eyegor:** guide, your current settings, privacy and all research with links.
 - **Bye Eyegor (quit).**
 
@@ -55,6 +56,8 @@ All settings are menus: click an option to choose it. Your choices are saved rig
 | 20-20-20 eye-break nudges | on / off | off |
 | Remind me sooner when I work intensely | on / off | on |
 | Start Eyegor with Windows / at login | on / off | off (unless you chose it in the installer) |
+| Updates | Install automatically / Tell me, I'll decide / Never check | Tell me, I'll decide |
+| Check for updates now (under Updates) | — | — |
 | Reset today's water and walk counts | — | — |
 
 ## Where things are stored

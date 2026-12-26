@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 Set-Location (Join-Path $PSScriptRoot '..')
 if (-not (Test-Path '.venv-build\Scripts\python.exe')) { python -m venv .venv-build }
 $py = '.venv-build\Scripts\python.exe'
-& $py -m pip install --quiet --upgrade pip pyinstaller pillow
+& $py -m pip install --quiet --upgrade pip pyinstaller pillow certifi
 & $py -m PyInstaller --noconfirm --clean --onefile --noconsole --name Eyegor `
     --icon assets\eyegor.ico --add-data "assets;assets" eyegor.pyw
 Write-Host 'Built dist\Eyegor.exe'

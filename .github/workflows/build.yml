@@ -31,7 +31,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install build tools
-        run: python -m pip install pyinstaller pillow
+        run: python -m pip install pyinstaller pillow certifi
 
       - name: Check the code compiles
         run: python -m py_compile eyegor.pyw
@@ -67,11 +67,24 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: out
           merge-multiple: true
+      - name: Pick release notes
+        id: notes
+        shell: bash
+        run: |
+          # Use release-notes/<tag>.md when it exists, otherwise let GitHub list the changes.
+          if [ -f "release-notes/${GITHUB_REF_NAME}.md" ]; then
+            echo "body=release-notes/${GITHUB_REF_NAME}.md" >> "$GITHUB_OUTPUT"
+            echo "generate=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "generate=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: softprops/action-gh-release@v2
         with:
           files: out/*.zip
-          generate_release_notes: true
+          body_path: ${{ steps.notes.outputs.body }}
+          generate_release_notes: ${{ steps.notes.outputs.generate }}

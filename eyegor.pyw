@@ -21,18 +21,26 @@ import ctypes
 import json
 import math
 import os
+import hashlib
 import plistlib
+import queue
 import random
+import re
+import shutil
 import subprocess
 import sys
+import tempfile
+import threading
 import time
+import urllib.request
+import zipfile
 import tkinter as tk
 from collections import deque
 from datetime import date
 
 IS_WIN = sys.platform == "win32"
 IS_MAC = sys.platform == "darwin"
-VERSION = "1.4.1"
+VERSION = "1.5.0"
 MAKER = "Babak Safa (Safa Lab)"
 AI_HELP = "Claude Opus 5.5 (Anthropic)"
 FROZEN = getattr(sys, "frozen", False)
@@ -112,6 +120,12 @@ if IS_WIN:
         _mutex = ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\EyegorDesktopPet")
         return ctypes.windll.kernel32.GetLastError() == 183
 
+    def release_instance():
+        global _mutex
+        if globals().get("_mutex"):
+            ctypes.windll.kernel32.CloseHandle(_mutex)
+            _mutex = None
+
 # ================================================================ macOS
 elif IS_MAC:
     import fcntl
@@ -173,12 +187,144 @@ elif IS_MAC:
         except OSError:
             return True
 
+    def release_instance():
+        global _lock
+        if globals().get("_lock"):
+            _lock.close()
+            _lock = None
+
 else:
     sys.exit("Eyegor runs on Windows and macOS.")
 
 
 def startup_enabled():
     return os.path.exists(STARTUP_FILE)
+
+
+# ================================================================ updates
+# Eyegor asks GitHub for the latest release. It sends no personal data, only a
+# normal web request with the user agent "Eyegor-updater". Downloads are checked
+# against the SHA-256 digest that GitHub publishes for each release file.
+REPO = "BabakNSafa/eyegor"
+RELEASES_URL = f"https://github.com/{REPO}/releases"
+API_LATEST = f"https://api.github.com/repos/{REPO}/releases/latest"
+ASSET_NAME = "Eyegor-Windows.zip" if IS_WIN else "Eyegor-macOS.zip"
+
+
+def parse_version(text):
+    return tuple(int(n) for n in re.findall(r"\d+", str(text))[:4])
+
+
+def _ssl_context():
+    import ssl
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return ssl.create_default_context()
+
+
+def _open_url(url, timeout=20):
+    req = urllib.request.Request(url, headers={"User-Agent": "Eyegor-updater",
+                                               "Accept": "application/vnd.github+json"})
+    return urllib.request.urlopen(req, timeout=timeout, context=_ssl_context())
+
+
+def fetch_latest_release():
+    """Return {version, tag, url, digest, notes, page} for the newest GitHub release."""
+    with _open_url(API_LATEST) as r:
+        rel = json.load(r)
+    asset = next((a for a in rel.get("assets", []) if a.get("name") == ASSET_NAME), {})
+    return {"version": rel["tag_name"].lstrip("vV"), "tag": rel["tag_name"],
+            "url": asset.get("browser_download_url"), "digest": asset.get("digest") or "",
+            "notes": rel.get("body") or "", "page": rel.get("html_url") or RELEASES_URL}
+
+
+def app_location():
+    """The file or bundle that an update replaces (None when running from source)."""
+    if not FROZEN:
+        return None
+    if IS_WIN:
+        return sys.executable
+    app = os.path.abspath(os.path.join(os.path.dirname(sys.executable), "..", ".."))
+    return app if app.endswith(".app") else None
+
+
+def download_update(info, workdir):
+    """Download the release zip, check its SHA-256 and unpack it. Returns the new app path."""
+    if not info.get("url"):
+        raise RuntimeError("This release has no download for your computer.")
+    algo, _, want = info.get("digest", "").partition(":")
+    if algo != "sha256" or len(want) != 64:
+        raise RuntimeError("GitHub didn't publish a checksum for this download, so I won't install it.")
+    zpath = os.path.join(workdir, ASSET_NAME)
+    h = hashlib.sha256()
+    with _open_url(info["url"], timeout=120) as r, open(zpath, "wb") as f:
+        for chunk in iter(lambda: r.read(1 << 16), b""):
+            h.update(chunk)
+            f.write(chunk)
+    if h.hexdigest().lower() != want.lower():
+        raise RuntimeError("The download didn't match GitHub's checksum, so I didn't install it.")
+    out = os.path.join(workdir, "new")
+    os.makedirs(out, exist_ok=True)
+    if IS_MAC:     # ditto keeps the app bundle's links and permissions
+        subprocess.run(["ditto", "-x", "-k", zpath, out], check=True, capture_output=True)
+        new = os.path.join(out, "Eyegor.app")
+    else:
+        with zipfile.ZipFile(zpath) as z:
+            for name in z.namelist():
+                dest = os.path.realpath(os.path.join(out, name))
+                if not dest.startswith(os.path.realpath(out) + os.sep):
+                    raise RuntimeError("The download looks wrong, so I didn't install it.")
+            z.extractall(out)
+        new = os.path.join(out, "Eyegor.exe")
+    if not os.path.exists(new):
+        raise RuntimeError("The download didn't contain Eyegor.")
+    return new
+
+
+def install_update(new, target):
+    """Swap the running app for the new one and start it. The old copy is kept as *.old
+    until the next start, and put back if anything goes wrong."""
+    old = target + ".old"
+    if os.path.isdir(old):
+        shutil.rmtree(old, ignore_errors=True)
+    elif os.path.exists(old):
+        os.remove(old)
+    os.replace(target, old)                    # Windows allows renaming a running exe
+    try:
+        if IS_MAC:
+            shutil.move(new, target)
+        else:
+            shutil.copy2(new, target)
+    except Exception:
+        if os.path.isdir(target):
+            shutil.rmtree(target, ignore_errors=True)
+        elif os.path.exists(target):
+            os.remove(target)
+        os.replace(old, target)
+        raise
+    release_instance()
+    env = dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1")   # new copy unpacks its own files
+    if IS_MAC:
+        subprocess.Popen(["open", "-n", target, "--args", "--after-update"], env=env)
+    else:
+        subprocess.Popen([target, "--after-update"], cwd=os.path.dirname(target), env=env,
+                         creationflags=0x00000008 | 0x00000200)   # detached, new process group
+
+
+def remove_old_copy():
+    target = app_location()
+    if not target:
+        return
+    old = target + ".old"
+    try:
+        if os.path.isdir(old):
+            shutil.rmtree(old)
+        elif os.path.exists(old):
+            os.remove(old)
+    except OSError:
+        pass
 
 
 os.makedirs(DATA_DIR, exist_ok=True)
@@ -198,6 +344,9 @@ DEFAULTS = {
     "eye_breaks": False,   # 20-20-20 look-away nudges
     "roam": False,         # True = wander the whole desktop, False = stay on the taskbar
     "pinned": False,       # double-click: stay put
+    "updates": "ask",      # auto = install by itself | ask = tell me first | off = never check
+    "last_update_check": 0,
+    "skip_version": "",
     "settings_v": 2,
     "day": "",
     "water_today": 0,
@@ -374,6 +523,10 @@ class Eyegor:
         self.next_reload = 0
         self.eye_elapsed = 0
         self._menu_vars = []
+        self.update_q = queue.Queue()
+        self.update_busy = False
+        self.update_info = None          # newest release, when it is newer than this copy
+        self.update_manual = False
 
         # activity tracking
         self.streak = 0          # seconds of continuous work
@@ -396,7 +549,13 @@ class Eyegor:
             c.bind("<Button-2>", self.on_menu)
             c.bind("<Control-Button-1>", self.on_menu)
 
-        self.say("Hi! I'm Eyegor. I'll keep an eye on you!", 5)
+        if self.s.pop("just_updated", None) == VERSION:
+            self.say(f"I'm all new: Eyegor {VERSION}! (Right-click > About to see what changed.)", 6)
+            self.save()
+        else:
+            self.say("Hi! I'm Eyegor. I'll keep an eye on you!", 5)
+        remove_old_copy()
+        self.root.after(60 * 1000, self.update_tick)
         self.frame()
         self.sample_input()
         self.activity_tick()
@@ -743,6 +902,9 @@ class Eyegor:
         m.add_command(label="Do something silly!", command=self.do_silly)
         m.add_separator()
         m.add_cascade(label="Settings", menu=self.settings_menu(m))
+        if self.update_info:
+            m.add_command(label=f"Update to Eyegor {self.update_info['version']}...",
+                          command=lambda: self.offer_update(self.update_info))
         m.add_command(label="About Eyegor...", command=self.open_about)
         m.add_command(label="Bye Eyegor (quit)", command=self.quit)
         m.tk_popup(e.x_root, e.y_root)
@@ -796,6 +958,18 @@ class Eyegor:
         sv = self.var(tk.BooleanVar, startup_enabled())
         st.add_checkbutton(label="Start Eyegor " + ("with Windows" if IS_WIN else "at login"), variable=sv,
                            command=lambda: self.toggle_startup(sv.get()))
+        up = tk.Menu(st, tearoff=0)
+        uv = self.var(tk.StringVar, self.s["updates"])
+        for val, label in (("auto", "Install updates automatically"),
+                           ("ask", "Tell me about updates, I'll decide"),
+                           ("off", "Never check (I'll update myself)")):
+            up.add_radiobutton(label=label, value=val, variable=uv,
+                               command=lambda v=val, l=label: self.set("updates", v, l + "."))
+        up.add_separator()
+        up.add_command(label="Check for updates now", command=self.check_updates_now)
+        up.add_command(label="See all releases and notes", command=lambda: self._open(RELEASES_URL))
+        names = {"auto": "automatic", "ask": "ask first", "off": "off"}
+        st.add_cascade(label=f"Updates   ({names.get(self.s['updates'], 'ask first')})", menu=up)
         st.add_separator()
         st.add_command(label="Reset today's water and walk counts", command=self.reset_today)
         return st
@@ -904,8 +1078,9 @@ class Eyegor:
         t.insert("end", "Privacy\n", "h2")
         B("Eyegor only asks the operating system when the keyboard or mouse was last used. "
           "It never sees what you type, which apps you use, or anything on screen.")
-        B("Nothing is sent anywhere. The only time Eyegor goes online is when you click a source link, "
-          "which opens in your browser.")
+        B("Nothing about you is sent anywhere. Eyegor goes online only to check GitHub for a new "
+          "version (at most once a day, and never if you set Settings > Updates to \"Never check\"), "
+          "to download an update you allow, and when you click a link, which opens in your browser.")
         B(f"Settings and counts: {DATA_FILE}")
         B(f"Research facts: {FACTS_FILE}")
 
@@ -997,6 +1172,126 @@ class Eyegor:
             self.say("Yay! I'll be here every time you log in." if ok else "Hmm, I couldn't set that up.", 4)
         else:
             self.say("Okay, I won't start with Windows.", 3)
+
+    # ------------------------------------------------------------ updates
+    def _open(self, url):
+        import webbrowser
+        webbrowser.open(url)
+
+    def update_tick(self):
+        """Check GitHub about once a day, unless updates are off."""
+        if self.s["updates"] != "off" and time.time() - self.s.get("last_update_check", 0) > 20 * 3600:
+            self.start_check(manual=False)
+        self.root.after(30 * 60 * 1000, self.update_tick)
+
+    def check_updates_now(self):
+        self.say("Let me look for a new version...", 3)
+        self.start_check(manual=True)
+
+    def start_check(self, manual):
+        if self.update_busy:
+            return
+        self.update_busy, self.update_manual = True, manual
+
+        def work():
+            try:
+                self.update_q.put(("checked", fetch_latest_release()))
+            except Exception as ex:
+                self.update_q.put(("check_failed", str(ex)))
+        threading.Thread(target=work, daemon=True).start()
+        self.root.after(500, self.poll_updates)
+
+    def poll_updates(self):
+        try:
+            kind, data = self.update_q.get_nowait()
+        except queue.Empty:
+            self.root.after(500, self.poll_updates)
+            return
+        self.update_busy = False
+        if kind == "checked":
+            self.s["last_update_check"] = time.time()
+            self.save()
+            newer = parse_version(data["version"]) > parse_version(VERSION)
+            self.update_info = data if newer else None
+            if not newer:
+                if self.update_manual:
+                    self.say(f"You have the newest Eyegor ({VERSION}).", 4)
+            elif self.update_manual:
+                self.offer_update(data)
+            elif self.s["updates"] == "auto" and app_location():
+                self.auto_install(data)
+            elif data["version"] != self.s.get("skip_version"):
+                self.say(f"Eyegor {data['version']} is out! Right-click me to update.", 6)
+        elif kind == "check_failed":
+            if self.update_manual:
+                self.say("I couldn't reach GitHub to check. Maybe later?", 4)
+        elif kind == "downloaded":
+            self.finish_install(*data)
+        elif kind == "download_failed":
+            self.say(data, 6)
+
+    def offer_update(self, info):
+        from tkinter import messagebox
+        notes = info["notes"].strip()
+        if len(notes) > 900:
+            notes = notes[:900].rsplit("\n", 1)[0] + "\n..."
+        if not app_location():
+            if messagebox.askyesno("Eyegor update",
+                                   f"Eyegor {info['version']} is available (you have {VERSION}).\n\n"
+                                   "You're running Eyegor from source, so update with git pull. "
+                                   "Open the release page?", parent=self.root):
+                self._open(info["page"])
+            return
+        answer = messagebox.askyesnocancel(
+            "Eyegor update",
+            f"Eyegor {info['version']} is available (you have {VERSION}).\n\n{notes}\n\n"
+            "Install it now? Eyegor will restart. Your settings and counts are kept.\n\n"
+            "Yes = install now    No = skip this version    Cancel = later",
+            parent=self.root)
+        if answer:
+            self.begin_install(info)
+        elif answer is False:
+            self.s["skip_version"] = info["version"]
+            self.update_info = None
+            self.save()
+            self.say(f"Okay, I'll skip {info['version']}.", 3)
+
+    def auto_install(self, info):
+        # wait for a quiet moment: no reminder showing and you away for 2+ minutes
+        if self.reminder or idle_seconds() < 120:
+            self.root.after(60 * 1000, lambda: self.auto_install(info))
+            return
+        self.begin_install(info)
+
+    def begin_install(self, info):
+        if self.update_busy:
+            return
+        self.update_busy = True
+        self.say(f"Fetching Eyegor {info['version']}...", 4)
+
+        def work():
+            try:
+                workdir = tempfile.mkdtemp(prefix="eyegor-update-")
+                self.update_q.put(("downloaded", (info, download_update(info, workdir))))
+            except Exception as ex:
+                msg = str(ex) if isinstance(ex, RuntimeError) else "The download didn't work. Maybe later?"
+                self.update_q.put(("download_failed", msg))
+        threading.Thread(target=work, daemon=True).start()
+        self.root.after(500, self.poll_updates)
+
+    def finish_install(self, info, new):
+        try:
+            self.s["just_updated"] = info["version"]
+            self.save()
+            install_update(new, app_location())
+        except Exception:
+            self.s.pop("just_updated", None)
+            self.save()
+            self.say("I couldn't replace myself (is the folder read-only?). "
+                     "You can download the update from the Releases page.", 6)
+            return
+        self.say("See you in a second!", 2)
+        self.root.after(800, self.root.destroy)
 
     def quit(self):
         self.save()
@@ -1437,6 +1732,18 @@ class Eyegor:
         self.root.mainloop()
 
 
+def wait_for_single_instance(seconds):
+    """After an update the old copy may still be closing: wait for it."""
+    end = time.time() + seconds
+    while already_running():
+        release_instance()
+        if time.time() > end:
+            return False
+        time.sleep(0.5)
+    return True
+
+
 if __name__ == "__main__":
-    if not already_running():
+    ok = wait_for_single_instance(20) if "--after-update" in sys.argv else not already_running()
+    if ok:
         Eyegor().run()

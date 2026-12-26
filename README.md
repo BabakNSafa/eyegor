@@ -13,9 +13,27 @@ Eyegor is a small desktop pet for Windows and macOS. It's a cartoon eyeball with
 
 It's calm most of the time, with the occasional silly moment: it dances, spins, trips, sneezes and naps when you're away. Double-click it and it stays put.
 
+<p align="center">
+  <img src="docs/images/eyegor-demo.gif" alt="Demo: Eyegor walks on the taskbar, shows a water reminder, celebrates when clicked, gets pinned with a double-click, dances, and is set free with one click" width="720">
+</p>
+
 ---
 
-## Download and install
+## Quick install (one line)
+
+**Windows:** open PowerShell and paste:
+```powershell
+irm https://raw.githubusercontent.com/BabakNSafa/eyegor/main/scripts/get-eyegor.ps1 | iex
+```
+
+**macOS (Apple Silicon, untested):** open Terminal and paste:
+```sh
+curl -fsSL https://raw.githubusercontent.com/BabakNSafa/eyegor/main/scripts/get-eyegor.sh | sh
+```
+
+Each command downloads the latest release from GitHub, checks it against the SHA-256 checksum GitHub publishes, and asks where to install. On Windows it also asks about the Start menu and starting at login. You can read the scripts first: [`get-eyegor.ps1`](scripts/get-eyegor.ps1), [`get-eyegor.sh`](scripts/get-eyegor.sh).
+
+## Download and install by hand
 
 Download the latest build from this repository's **Releases** page. You can also open the **Actions** tab, pick the latest successful run and download it under *Artifacts*.
 
@@ -69,6 +87,16 @@ Everything is explained in the **[User guide](docs/USER_GUIDE.md)**, and inside 
 - **How much I talk:** Quiet, Normal or Chatty.
 - **Share research findings**, **20-20-20 eye-break nudges**, **Remind me sooner when I work intensely**.
 - **Start Eyegor with Windows / at login**, and **Reset today's counts**.
+- **Updates:** install automatically, tell me and let me decide (default), or never check. **Check for updates now** works any time.
+
+### Updates
+
+Eyegor checks this repository's latest release about once a day. Depending on **Settings → Updates**, it:
+- **Install updates automatically:** downloads the update and restarts itself when you've been away from the computer for a couple of minutes.
+- **Tell me about updates, I'll decide** (default): says a new version is out and adds **Update to Eyegor x.y** to the right-click menu, showing the release notes before installing.
+- **Never check:** never goes online for updates. Use **Check for updates now** whenever you want.
+
+Every download is checked against GitHub's SHA-256 checksum before it's installed. Your settings, counts and research facts are kept. If Eyegor can't write to its own folder, download the update from the **Releases** page instead. Release notes for each version are in [`release-notes/`](release-notes/) and on the Releases page.
 
 ---
 
@@ -87,7 +115,7 @@ Eyegor is a friendly nudge, **not medical advice**.
 ## Privacy
 
 - Eyegor only asks the operating system **when** the keyboard or mouse was last used (Windows: `GetLastInputInfo`, macOS: `CGEventSourceSecondsSinceLastEventType`). It never sees **what** you type, which apps you use, or anything on your screen.
-- It sends nothing over the network. Clicking a source link opens the DOI in your browser.
+- It sends nothing about you over the network. It contacts GitHub only to check for updates (at most once a day, or never if you choose) and to download an update. Clicking a source link opens the DOI in your browser.
 - Your settings and counts stay on your computer:
   - Windows: `eyegor_data.json` next to `Eyegor.exe`.
   - macOS: `~/Library/Application Support/Eyegor/`.

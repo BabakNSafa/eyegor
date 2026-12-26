@@ -42,3 +42,16 @@ docs/                       user guide, research list, refresh docs
 - Eyegor uses only the primary monitor.
 - Neither build is code-signed.
 - Adding new findings to the built-in list (`SEED_FACTS`) needs the same PubMed check and a person's sign-off.
+
+## Releasing
+
+1. Bump `VERSION` in `eyegor.pyw` and add a line to `CHANGELOG.md`.
+2. Write the release notes in `release-notes/vX.Y.Z.md`. The workflow uses that file as the GitHub Release text. Eyegor's updater shows it before installing.
+3. Commit, then push a tag: `git tag -a vX.Y.Z -m "Eyegor X.Y.Z"` and `git push origin vX.Y.Z`.
+   GitHub Actions builds both apps and publishes the Release. Installed copies on 1.5.0 or later will find it.
+
+## Demo GIF
+
+`docs/images/eyegor-demo.gif` is rendered off-screen from Eyegor's own drawing code onto a made-up desktop (no screen capture):
+
+    python scripts/make-demo-gif.py eyegor.pyw <temp folder> docs/images/eyegor-demo.gif
