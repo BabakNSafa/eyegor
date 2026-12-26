@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.1 (2026-12-26)
+- MIT License (the Safa Lab logo is excluded); license shown on the About page and shipped in the Windows zip.
+- Credit: made by Babak Safa (Safa Lab), with AI assistance as a secondary line.
+- Windows installer asks where to install, whether to add a Start-menu entry and whether to start at login.
+- Build scripts use a private virtual environment.
+
 ## 1.4 (2026-12-26)
 - Calmer: taskbar-only is the default again, with longer rests, short slow strolls and rare antics.
 - Double-click to make Eyegor stay put (red pin); one click sets it free.

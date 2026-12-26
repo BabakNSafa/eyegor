@@ -32,7 +32,7 @@ from datetime import date
 
 IS_WIN = sys.platform == "win32"
 IS_MAC = sys.platform == "darwin"
-VERSION = "1.4"
+VERSION = "1.4.1"
 MAKER = "Babak Safa (Safa Lab)"
 AI_HELP = "Claude Opus 5.5 (Anthropic)"
 FROZEN = getattr(sys, "frozen", False)
