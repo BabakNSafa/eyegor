@@ -6,7 +6,7 @@ Eyegor's reminders and chatter include short research findings. This page lists 
 - Each reference was looked up in **PubMed**, and its title, authors, year, journal and DOI were matched.
 - Each one-line finding **summarizes the paper's PubMed abstract**. The full papers were *not read in full*, so the findings stay close to what the abstracts say.
 - One candidate, Tsubota & Nakamori, *N Engl J Med* 1993 ("Dry eyes and video display terminals"), was **left out**. It's a letter with no abstract in PubMed, so its claim couldn't be checked.
-- Retraction status was not checked separately beyond the PubMed record. Before citing any of these in a paper or talk, read the full article and check its current status.
+- On 2026-12-26, PubMed listed no retraction or correction for any of these papers. Before citing any of these in a paper or talk, read the full article and check its current status.
 
 Eyegor is a friendly nudge, not medical advice.
 
@@ -36,4 +36,4 @@ Eyegor is a friendly nudge, not medical advice.
 
 ## New findings
 
-The daily refresh adds candidates to `Documents/Eyegor/eyegor_facts.json` as **pending**. Eyegor only shares a finding after a person approves it in the app (right-click → Tell me some research → Review new research). Before approving one, open its DOI and check that the one-line summary matches the paper. See [DAILY_RESEARCH_REFRESH.md](DAILY_RESEARCH_REFRESH.md).
+Papers you search for in the app, or that the daily refresh adds, are saved in `Eyegor/eyegor_facts.json` in your Documents folder. Eyegor checks them on PubMed for retractions and corrections. See [DAILY_RESEARCH_REFRESH.md](DAILY_RESEARCH_REFRESH.md).

@@ -42,7 +42,7 @@ from datetime import date
 
 IS_WIN = sys.platform == "win32"
 IS_MAC = sys.platform == "darwin"
-VERSION = "1.5.1"
+VERSION = "1.5.2"
 MAKER = "Babak Safa (Safa Lab)"
 AI_HELP = "Claude Opus 5.5 and 5.6 (Anthropic)"
 FROZEN = getattr(sys, "frozen", False)
@@ -332,7 +332,7 @@ os.makedirs(DATA_DIR, exist_ok=True)
 DATA_FILE = os.path.join(DATA_DIR, "eyegor_data.json")
 
 # Research facts live in a JSON file that the daily refresh task adds to.
-# New facts arrive as "pending" and are only shown after you approve them.
+# New papers are accepted by themselves once PubMed confirms the record and shows no retraction.
 FACTS_DIR = os.path.join(documents_dir(), "Eyegor")
 FACTS_FILE = os.path.join(FACTS_DIR, "eyegor_facts.json")
 DEFAULTS = {
@@ -347,6 +347,7 @@ DEFAULTS = {
     "pinned": False,       # double-click: stay put
     "updates": "ask",      # auto = install by itself | ask = tell me first | off = never check
     "last_update_check": 0,
+    "last_paper_check": 0,
     "skip_version": "",
     "settings_v": 2,
     "day": "",
@@ -458,16 +459,20 @@ def ensure_facts_file():
 
 # ---------------------------------------------------------------- manual PubMed search
 # "Look for new research now" asks PubMed (NCBI E-utilities) for recent trials and reviews. Only the fixed
-# search terms below are sent. Eyegor writes no summaries: it offers the paper's own title, and
-# nothing is shown until a person approves it.
+# search terms below, and the IDs of papers on file, are sent. Eyegor writes no summaries: it
+# offers the paper's own title. Every paper on file is re-checked weekly: retracted ones are
+# dropped, and corrected or republished ones are replaced by PubMed's current record.
 EUTILS = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/"
 SEARCH_TERMS = {
     "eyes": '("digital eye strain"[ti] OR "computer vision syndrome"[ti] OR "20-20-20"[ti] '
             'OR (myopia[ti] AND outdoor[ti]) OR (blink*[ti] AND (screen*[ti] OR computer*[ti] OR digital[ti])))',
     "water": '((hydration[ti] OR dehydration[ti] OR "water intake"[ti] OR "drinking water"[ti]) '
-             'AND (cognit*[ti] OR mood[ti] OR attention[ti] OR memory[ti] OR fatigue[ti]))',
+             'AND (cognit*[ti] OR mood[ti] OR attention[ti] OR memory[ti] OR fatigue[ti]) '
+             'NOT (arsenic[ti] OR fluorid*[ti] OR lead[ti] OR manganese[ti] OR nitrate*[ti] '
+             'OR contamin*[ti] OR pollut*[ti] OR parenteral[ti] OR subcutaneous[ti]))',
     "walk": '("sedentary breaks"[ti] OR "breaking up sitting"[ti] OR "micro-breaks"[ti] OR microbreaks[ti] '
-            'OR "interrupting sitting"[ti] OR "prolonged sitting"[ti] OR (walking[ti] AND creativ*[ti]))',
+            'OR "interrupting sitting"[ti] '
+            'OR ("prolonged sitting"[ti] AND (interrupt*[ti] OR break*[ti])) OR (walking[ti] AND creativ*[ti]))',
 }
 SEARCH_FILTER = (' AND ("randomized controlled trial"[pt] OR "meta-analysis"[pt] OR "systematic review"[pt]'
                  ' OR randomized[ti] OR randomised[ti] OR "meta-analysis"[ti] OR "systematic review"[ti])'
@@ -492,41 +497,142 @@ def _plain(el):
     return " ".join("".join(el.itertext()).split()) if el is not None else ""
 
 
+def pubmed_record(art):
+    """The parts of one PubMed record that Eyegor uses, exactly as PubMed has them today."""
+    a = art.find("MedlineCitation/Article")
+    if a is None:
+        return None
+    names = [_plain(x.find("LastName")) or _plain(x.find("CollectiveName"))
+             for x in a.findall("AuthorList/Author")]
+    names = [n for n in names if n]
+    who = (names[0] if len(names) == 1 else " & ".join(names) if len(names) == 2
+           else names[0] + " et al." if names else "")
+    journal = _plain(a.find("Journal/ISOAbbreviation"))
+    y = re.search(r"\d{4}", _plain(a.find("Journal/JournalIssue/PubDate")))
+    notes = {}
+    for c in art.iter("CommentsCorrections"):
+        notes.setdefault(c.get("RefType", ""), []).append((_plain(c.find("PMID")), _plain(c.find("RefSource"))))
+    return {
+        "pmid": _plain(art.find("MedlineCitation/PMID")),
+        "doi": next((_plain(i) for i in art.findall("PubmedData/ArticleIdList/ArticleId")
+                     if i.get("IdType") == "doi"), ""),
+        "title": _plain(a.find("ArticleTitle")).rstrip("."),
+        "cite": f"{who}, {journal} {y.group()}" if who and journal and y else "",
+        "types": {_plain(t).lower() for t in a.iter("PublicationType")},
+        "notes": notes, "abstract": bool(a.findall("Abstract/AbstractText"))}
+
+
+def is_retracted(rec):
+    return ("RetractionIn" in rec["notes"] or "retracted publication" in rec["types"]
+            or rec["title"].lower().startswith("retracted"))
+
+
+def paper_fields(rec):
+    return {"kind": "paper", "text": f'Worth a read: "{rec["title"]}"', "cite": rec["cite"],
+            "doi": rec["doi"], "pmid": rec["pmid"],
+            "corrections": [src for _, src in rec["notes"].get("ErratumIn", []) if src],
+            "checked": "Title, authors, journal, year and DOI copied from the current PubMed record; "
+                       "not marked as retracted. Eyegor wrote no summary."}
+
+
 def parse_pubmed(xml_bytes, topic):
-    """Turn PubMed records into pending findings, skipping any that fail a check."""
+    """Turn search results into findings, skipping any that fail a check."""
     out = []
     for art in ET.fromstring(xml_bytes).iter("PubmedArticle"):
-        a = art.find("MedlineCitation/Article")
-        if a is None:
+        rec = pubmed_record(art)
+        if (not rec or is_retracted(rec) or rec["types"] & SKIP_TYPES or "ExpressionOfConcernIn" in rec["notes"]
+                or not (rec["title"] and rec["doi"] and rec["cite"] and rec["abstract"])
+                or rec["title"].startswith("[") or "protocol" in rec["title"].lower()
+                or len(rec["title"]) > MAX_TITLE):
             continue
-        types = {_plain(t).lower() for t in a.iter("PublicationType")}
-        notes = {c.get("RefType", "") for c in art.iter("CommentsCorrections")}
-        title = _plain(a.find("ArticleTitle")).rstrip(".")
-        if (types & SKIP_TYPES or notes & {"RetractionIn", "ExpressionOfConcernIn"}
-                or title.lower().startswith(("retracted", "[")) or "protocol" in title.lower()
-                or not title or len(title) > MAX_TITLE):
-            continue
-        doi = next((_plain(i) for i in art.findall("PubmedData/ArticleIdList/ArticleId")
-                    if i.get("IdType") == "doi"), "")
-        names = [_plain(x.find("LastName")) or _plain(x.find("CollectiveName"))
-                 for x in a.findall("AuthorList/Author")]
-        journal = _plain(a.find("Journal/ISOAbbreviation"))
-        y = re.search(r"\d{4}", _plain(a.find("Journal/JournalIssue/PubDate")))
-        parts = a.findall("Abstract/AbstractText")
-        if not (doi and names and names[0] and journal and y and parts):
-            continue
-        who = names[0] if len(names) == 1 else " & ".join(names) if len(names) == 2 else names[0] + " et al."
-        ending = next((_plain(x) for x in parts if "CONCLUSION" in (x.get("Label") or "").upper()), "")
-        if not ending:
-            ending = " ".join(re.split(r"(?<=[.!?])\s+", _plain(parts[-1]))[-2:])
-        out.append({
-            "topic": topic, "kind": "paper", "text": f'Worth a read: "{title}"',
-            "cite": f"{who}, {journal} {y.group()}", "doi": doi,
-            "pmid": _plain(art.find("MedlineCitation/PMID")), "status": "pending",
-            "source": "manual-search", "added": date.today().isoformat(), "abstract_ending": ending,
-            "checked": "Title, authors, journal, year and DOI copied from the PubMed record; not marked as "
-                       "retracted in PubMed. Eyegor wrote no summary and nobody has read the paper yet."})
+        out.append(dict(paper_fields(rec), topic=topic, status="approved", source="manual-search",
+                        added=date.today().isoformat()))
     return out
+
+
+def fetch_records(pmids):
+    out, pmids = {}, list(dict.fromkeys(pmids))
+    for i in range(0, len(pmids), 100):
+        time.sleep(0.4)
+        for art in ET.fromstring(_pubmed("efetch.fcgi", id=",".join(pmids[i:i + 100]),
+                                         retmode="xml")).iter("PubmedArticle"):
+            rec = pubmed_record(art)
+            if rec:
+                out[rec["pmid"]] = rec
+    return out
+
+
+def check_papers(facts):
+    """Look up papers on file. Returns {doi: record}, where record is PubMed's current version
+    (following links to republished or updated versions), or {"retracted": True}."""
+    nodoi = [f["doi"] for f in facts if not f.get("pmid")]
+    pmids = [f["pmid"] for f in facts if f.get("pmid")]
+    for i in range(0, len(nodoi), 20):
+        time.sleep(0.4)
+        term = " OR ".join(f'"{d}"[aid]' for d in nodoi[i:i + 20])
+        pmids += json.loads(_pubmed("esearch.fcgi", term=term, retmode="json",
+                                    retmax=60))["esearchresult"]["idlist"]
+    recs = fetch_records(pmids) if pmids else {}
+    by_doi = {r["doi"].lower(): r for r in recs.values() if r["doi"]}
+
+    def newer(rec):
+        for kind in ("RepublishedIn", "CorrectedandRepublishedIn", "RetractedandRepublishedIn", "UpdateIn"):
+            for pmid, _ in rec["notes"].get(kind, []):
+                if pmid:
+                    return pmid
+        return None
+
+    for _ in range(3):                          # a new version can itself have a newer version
+        want = [n for n in map(newer, recs.values()) if n and n not in recs]
+        if not want:
+            break
+        recs.update(fetch_records(want))
+    result = {}
+    for f in facts:
+        rec, seen = by_doi.get(f["doi"].lower()), set()
+        if not rec:
+            continue                            # not found, or the DOI doesn't match: leave as it is
+        while newer(rec) in recs and newer(rec) not in seen:
+            seen.add(rec["pmid"])
+            nxt = recs[newer(rec)]
+            if not (nxt["doi"] and nxt["title"] and nxt["cite"]):
+                break
+            rec = nxt
+        if is_retracted(rec):
+            result[f["doi"].lower()] = {"retracted": True}
+        elif rec["title"] and rec["cite"] and rec["doi"]:
+            result[f["doi"].lower()] = rec
+    return result
+
+
+def apply_checks(data, result):
+    """Update the facts file's contents. Returns the papers dropped because of a retraction."""
+    dropped, today = [], date.today().isoformat()
+    have = {f.get("doi", "").lower() for f in data["facts"]}
+    for f in list(data["facts"]):
+        rec = result.get(f.get("doi", "").lower())
+        if not rec or f.get("status") not in ("approved", "pending"):
+            continue
+        f["last_checked"] = today
+        if rec.get("retracted"):
+            f["status"] = "retracted"
+            dropped.append(f)
+            continue
+        new = paper_fields(rec)
+        if new["doi"].lower() != f["doi"].lower():      # republished: use the new version instead
+            f.update(status="superseded", replaced_by=new["doi"])
+            if new["doi"].lower() not in have:
+                have.add(new["doi"].lower())
+                data["facts"].append(dict(new, topic=f.get("topic"), status="approved", last_checked=today,
+                                          source=f.get("source"), added=today))
+            continue
+        # A one-line summary may rest on something the correction changed, and notices rarely say
+        # what that was. So a corrected paper is shown by its current title instead of a summary.
+        if f.get("kind") == "paper" or f["status"] == "pending" or new["corrections"]:
+            f.update(new, status="approved")
+        else:
+            f["pmid"] = new["pmid"]
+    return dropped
 
 
 def search_pubmed(topics, known_dois):
@@ -611,8 +717,6 @@ class Eyegor:
         self.last_fact = None
         self.facts_data = ensure_facts_file()
         self.facts_mtime = self.file_mtime()
-        self.review_win = None
-        self.told_pending = 0
         self.next_reload = 0
         self.eye_elapsed = 0
         self._menu_vars = []
@@ -651,6 +755,7 @@ class Eyegor:
             self.say("Hi! I'm Eyegor. I'll keep an eye on you!", 5)
         remove_old_copy()
         self.root.after(60 * 1000, self.update_tick)
+        self.root.after(30 * 1000, self.research_tick)
         self.frame()
         self.sample_input()
         self.activity_tick()
@@ -762,11 +867,6 @@ class Eyegor:
         if now >= self.next_reload:
             self.next_reload = now + 60
             self.reload_facts()
-            n = len(self.pending())
-            if n > self.told_pending and not self.reminder and not self.asleep:
-                self.say(f"I found {n} new research finding{'s' if n > 1 else ''}!\n"
-                         "Right-click > Tell me some research > Review new research", 8)
-            self.told_pending = n
 
         # 20-20-20 nudge (optional)
         if idle < brk:
@@ -817,17 +917,15 @@ class Eyegor:
         pool = [f for f in ok if topic is None or f.get("topic") == topic]
         return pool or ok or SEED_FACTS
 
-    def pending(self):
-        return [f for f in self.facts_data["facts"] if f.get("status") == "pending"]
-
-    def set_fact_status(self, doi, status):
+    def forget_last(self):
+        """Menu: never show the last paper again."""
         data = read_facts_file()
         for f in data["facts"]:
-            if f.get("doi", "").lower() == doi.lower():
-                f["status"] = status
-                f["reviewed"] = date.today().isoformat()
+            if self.last_fact and f.get("doi", "").lower() == self.last_fact["doi"].lower():
+                f["status"] = "rejected"
         write_facts_file(data)
-        self.facts_data, self.facts_mtime = data, self.file_mtime()
+        self.facts_data, self.facts_mtime, self.last_fact = data, self.file_mtime(), None
+        self.say("Okay, I'll forget that one.", 3)
 
     def tell_fact(self, topic=None):
         pool = self.approved(topic)
@@ -836,51 +934,77 @@ class Eyegor:
         self.say(("" if f.get("kind") == "paper" else "Research says: ") + self.fact_text(f), 12)
 
     def search_now(self, topic=None):
-        """Menu: look for new papers on PubMed. Results wait for review like any other finding."""
+        """Menu: look for new papers on PubMed, and re-check the ones on file."""
         if self.search_busy:
             self.say("I'm still looking!", 2)
             return
+        self.say("Let me look through PubMed...", 20)
+        self.start_search([topic] if topic else list(SEARCH_TERMS), manual=True)
+
+    def research_tick(self):
+        """Check papers on file once a week, or soon after the daily refresh adds one."""
+        self.reload_facts()
+        facts = self.facts_data["facts"]
+        waiting = any(f.get("status") == "pending" for f in facts)
+        gap = 6 * 3600 if waiting else 7 * 86400
+        if (self.s["research"] and not self.search_busy
+                and time.time() - self.s.get("last_paper_check", 0) > gap):
+            self.start_search([], manual=False)
+        self.root.after(30 * 60 * 1000, self.research_tick)
+
+    def start_search(self, topics, manual):
         self.search_busy = True
         self.reload_facts()
-        known = [f.get("doi", "") for f in self.facts_data["facts"]]
-        topics = [topic] if topic else list(SEARCH_TERMS)
+        facts = [dict(f) for f in self.facts_data["facts"]]
 
         def work():
             try:
-                self.search_q.put(search_pubmed(topics, known))
+                found = search_pubmed(topics, [f.get("doi", "") for f in facts])
+                active = [f for f in facts if f.get("status") in ("approved", "pending") and f.get("doi")]
+                self.search_q.put((manual, found, check_papers(active + found)))
             except Exception:
-                self.search_q.put(None)
+                self.search_q.put((manual, None, None))
         threading.Thread(target=work, daemon=True).start()
-        self.say("Let me look through PubMed...", 20)
         self.root.after(300, self.poll_search)
 
     def poll_search(self):
         try:
-            found = self.search_q.get_nowait()
+            manual, found, checks = self.search_q.get_nowait()
         except queue.Empty:
             self.root.after(300, self.poll_search)
             return
         self.search_busy = False
+        self.s["last_paper_check"] = time.time()
+        self.save()
         if found is None:
-            self.say("I couldn't reach PubMed. Maybe later?", 4)
+            if manual:
+                self.say("I couldn't reach PubMed. Maybe later?", 4)
             return
         data = read_facts_file()                # re-read: the daily refresh may have written meanwhile
         have = {f.get("doi", "").lower() for f in data["facts"]}
         found = [f for f in found if f["doi"].lower() not in have]
         data["facts"] += found
-        data["last_refresh"] = date.today().isoformat()
+        dropped = [f for f in apply_checks(data, checks) if f not in found]
+        added = sum(f["status"] != "retracted" for f in found)
+        if manual:
+            data["last_refresh"] = date.today().isoformat()
         try:
             write_facts_file(data)
         except OSError:
-            self.say("I found something but couldn't save it.", 4)
+            if manual:
+                self.say("I found something but couldn't save it.", 4)
             return
         self.facts_data, self.facts_mtime = data, self.file_mtime()
-        self.told_pending = len(self.pending())
-        if found:
-            self.say(f"I found {len(found)} new paper{'s' if len(found) != 1 else ''}! Have a look.", 5)
-            self.open_review()
-        else:
-            self.say("Nothing new on PubMed right now.", 4)
+        if self.last_fact and any(f["doi"] == self.last_fact["doi"] for f in dropped):
+            self.last_fact = None
+        msg = []
+        if manual:
+            msg.append(f"I added {added} new paper{'s' if added != 1 else ''}!" if added
+                       else "Nothing new on PubMed right now.")
+        if dropped:
+            msg.append(f"I dropped {len(dropped)} retracted paper{'s' if len(dropped) != 1 else ''}.")
+        if msg and (manual or not self.reminder):
+            self.say("\n".join(msg), 6)
 
     def open_source(self):
         if self.last_fact:
@@ -1035,12 +1159,11 @@ class Eyegor:
                              ("walk", "Walking and breaks")):
             look.add_command(label=label, command=lambda t=topic: self.search_now(t))
         sci.add_cascade(label="Look for new research now (PubMed)", menu=look)
-        n = len(self.pending())
-        sci.add_command(label=f"Review new research ({n} waiting)" if n else "Review new research (none waiting)",
-                        command=self.open_review)
         sci.add_command(label="See all research (About page)", command=self.open_about)
         src = f"Open source: {self.last_fact['cite']}" if self.last_fact else "Open source of the last fact"
         sci.add_command(label=src, command=self.open_source,
+                        state="normal" if self.last_fact else "disabled")
+        sci.add_command(label="Don't show the last one again", command=self.forget_last,
                         state="normal" if self.last_fact else "disabled")
         m.add_cascade(label="Tell me some research", menu=sci)
         pv = self.var(tk.BooleanVar, self.s["pinned"])
@@ -1227,16 +1350,18 @@ class Eyegor:
           "It never sees what you type, which apps you use, or anything on screen.")
         B("Nothing about you is sent anywhere. Eyegor goes online only to check GitHub for a new "
           "version (at most once a day, and never if you set Settings > Updates to \"Never check\"), "
-          "to download an update you allow, to search PubMed when you choose \"Look for new research now\" "
-          "(only fixed search terms are sent), and when you click a link, which opens in your browser.")
+          "to download an update you allow, to look up papers on PubMed (when you search, and about "
+          "once a week to check for retractions and corrections, unless you turn research off; only fixed "
+          "search terms and paper IDs are sent), and when you click a link, which opens in your browser.")
         B(f"Settings and counts: {DATA_FILE}")
         B(f"Research facts: {FACTS_FILE}")
 
         facts = self.approved()
         t.insert("end", f"The research behind Eyegor ({len(facts)} findings)\n", "h2")
         t.insert("end", "Each reference was checked against its PubMed record (title, authors, year and DOI). "
-                 "The findings summarise each paper's abstract; the full papers were not read. "
-                 "New findings from the daily refresh only appear here after you approve them.\n", "small")
+                 "The built-in findings summarise each paper's abstract; the full papers were not read. Newer "
+                 "ones show the paper's own title. Eyegor checks PubMed weekly, drops retracted papers and "
+                 "uses the corrected version when there is one.\n", "small")
         for topic, name in TOPIC_NAMES.items():
             group = [f for f in facts if f.get("topic") == topic]
             if not group:
@@ -1247,13 +1372,10 @@ class Eyegor:
                 t.insert("end", "     " + f["cite"] + "  ", ("cite", "bullet"))
                 self._link(t, "doi:" + f["doi"], "https://doi.org/" + f["doi"])
                 t.insert("end", "\n")
-        n = len(self.pending())
+                for src in f.get("corrections") or []:
+                    t.insert("end", "     Correction published: " + src + "\n", ("cite", "bullet"))
         last = self.facts_data.get("last_refresh") or "not yet"
-        t.insert("end", f"\nLast research refresh: {last}.  Waiting for your review: {n}.\n", "small")
-        if n:
-            t.insert("end", "Review new research now", ("link", "reviewlink"))
-            t.tag_bind("reviewlink", "<Button-1>", lambda e: self.open_review())
-            t.insert("end", "\n")
+        t.insert("end", f"\nLast research refresh: {last}.\n", "small")
 
         t.insert("end", "Good to know\n", "h2")
         B("Eyegor is a friendly nudge, not medical advice. If your eyes or body hurt, see a professional.")
@@ -1266,45 +1388,6 @@ class Eyegor:
                  "and tested Eyegor; the AI is a tool, not an author.\n", "small")
         t.insert("end", "License: MIT. The Safa Lab logo is excluded (all rights reserved).\n", "small")
         t.config(state="disabled")
-
-    def open_review(self):
-        self.reload_facts()
-        win = self._window("review_win", "Review new research", "680x640")
-        self._header(win, "You decide which new findings Eyegor shares")
-        t = self._text(win)
-        todo = self.pending()
-        if not todo:
-            t.insert("end", "Nothing waiting for review.\n", "h2")
-            t.insert("end", "To look for some, right-click Eyegor > Tell me some research > "
-                     "Look for new research now. Eyegor only shares a finding after you approve it.\n", "small")
-            t.config(state="disabled")
-            return
-        t.insert("end", "Before approving, open the source and check that the text below matches the paper. "
-                 "Approved findings join Eyegor's chatter; rejected ones are never shown.\n", "small")
-        for f in todo:
-            t.insert("end", TOPIC_NAMES.get(f.get("topic"), "Other") + "\n", "h3")
-            t.insert("end", f.get("text", "") + "\n")
-            t.insert("end", f.get("cite", "") + "  ", "cite")
-            self._link(t, "doi:" + f.get("doi", ""), "https://doi.org/" + f.get("doi", ""))
-            t.insert("end", "\n")
-            if f.get("abstract_ending"):
-                t.insert("end", "From the abstract: " + f["abstract_ending"] + "\n", "cite")
-            if f.get("checked"):
-                t.insert("end", "Check: " + f["checked"] + "\n", "small")
-            row = tk.Frame(t, bg="white")
-            for label, status, col in (("Approve", "approved", "#2e9d5b"), ("Reject", "rejected", "#c0392b")):
-                tk.Button(row, text=label, fg="white", bg=col, activebackground=col, relief="flat",
-                          padx=12, font=(UI_FONT, 9, "bold"),
-                          command=lambda d=f["doi"], st=status: self.review(d, st)).pack(side="left", padx=(0, 8))
-            t.window_create("end", window=row)
-            t.insert("end", "\n")
-        t.config(state="disabled")
-
-    def review(self, doi, status):
-        self.set_fact_status(doi, status)
-        self.say("Added to my research!" if status == "approved" else "Okay, I'll forget that one.", 3)
-        self.told_pending = len(self.pending())
-        self.open_review()
 
     def set(self, key, value, msg):
         self.s[key] = value

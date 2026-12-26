@@ -1,6 +1,6 @@
 # Eyegor daily research refresh: task instructions
 
-You are adding up to 2 new, checked research findings to the Eyegor desktop pet's facts file. Eyegor is a break-reminder app made by Safa Lab. It shares one-line findings about **eyes and screens**, **water and hydration**, and **walking and breaks**. A person approves each finding in the app before Eyegor shows it. You never approve anything.
+You are adding up to 2 new, checked research findings to the Eyegor desktop pet's facts file. Eyegor is a break-reminder app made by Safa Lab. It shares one-line findings about **eyes and screens**, **water and hydration**, and **walking and breaks**. Eyegor then checks each paper against PubMed itself and shows it by its own title, so always leave the status as pending.
 
 ## 1. Find the file
 - Windows: run `[Environment]::GetFolderPath('MyDocuments')` in PowerShell, then use `<that folder>\Eyegor\eyegor_facts.json`.
@@ -48,4 +48,4 @@ For each accepted article (at most 2 in total), write one entry:
 - If nothing passed the checks, still update `"last_refresh"` and add nothing.
 
 ## 6. Report
-Finish with a short summary: how many candidates you looked at, which ones you added (cite + DOI link `https://doi.org/<doi>`), and why the others were skipped. State that the findings come from PubMed and that they are waiting for approval in Eyegor (right-click → Tell me some research → Review new research).
+Finish with a short summary: how many candidates you looked at, which ones you added (cite + DOI link `https://doi.org/<doi>`), and why the others were skipped. State that the findings come from PubMed and that Eyegor will check them against PubMed and add them by itself.

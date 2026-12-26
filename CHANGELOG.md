@@ -2,6 +2,11 @@
 
 Full release notes for each version are in [`release-notes/`](release-notes/).
 
+## 1.5.2 (2026-12-26)
+- No more approving papers one by one: new papers are added right away.
+- Eyegor checks its papers on PubMed weekly: retracted ones are dropped, corrected or republished ones are updated.
+- "Don't show the last one again" for papers you don't want.
+
 ## 1.5.1 (2026-12-26)
 - Fixed: Eyegor left a trail of small marks when thrown or walking.
 - New: "Look for new research now" searches PubMed on demand; results wait for your approval.

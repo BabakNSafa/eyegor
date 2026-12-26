@@ -105,9 +105,10 @@ Every download is checked against GitHub's SHA-256 checksum before it's installe
 Eyegor's reminders and chatter include short findings, each with its source. The current set covers blinking during screen use, the 20-20-20 rule, digital eye strain, outdoor time and myopia, mild dehydration and cognition or mood, breaking up sitting with walks, walking and creativity, and micro-breaks.
 
 - Every reference was checked against its **PubMed** record (title, authors, year, DOI). The full list, with DOI links, is in **[docs/RESEARCH.md](docs/RESEARCH.md)**.
-- Each finding summarizes the paper's **abstract**. The full papers were not read.
-- **Look for new research now** (right-click → Tell me some research) searches PubMed for recent trials and reviews and adds up to 2 papers per topic. It offers each paper's own title, not a summary, and waits for your approval.
-- A **daily refresh** can add new findings. New findings arrive as *pending* and Eyegor only shares them **after you approve them** (right-click → Tell me some research → Review new research). See **[docs/DAILY_RESEARCH_REFRESH.md](docs/DAILY_RESEARCH_REFRESH.md)**.
+- The built-in findings summarize each paper's **abstract**. The full papers were not read.
+- **Look for new research now** (right-click → Tell me some research) searches PubMed for recent trials and reviews and adds up to 2 papers per topic right away. It shows each paper's own title, not a summary. Don't like one? Choose **Don't show the last one again**.
+- **Retractions and corrections:** about once a week, and with every search, Eyegor looks up its papers on PubMed. Retracted papers are dropped. If a title or author list was corrected, or a paper was republished, Eyegor uses the current version.
+- An optional **daily refresh** can add more papers. See **[docs/DAILY_RESEARCH_REFRESH.md](docs/DAILY_RESEARCH_REFRESH.md)**.
 
 Eyegor is a friendly nudge, **not medical advice**.
 
@@ -116,7 +117,7 @@ Eyegor is a friendly nudge, **not medical advice**.
 ## Privacy
 
 - Eyegor only asks the operating system **when** the keyboard or mouse was last used (Windows: `GetLastInputInfo`, macOS: `CGEventSourceSecondsSinceLastEventType`). It never sees **what** you type, which apps you use, or anything on your screen.
-- It sends nothing about you over the network. It contacts GitHub only to check for updates (at most once a day, or never if you choose) and to download an update. It contacts PubMed only when you choose **Look for new research now**, and sends only fixed search terms. Clicking a source link opens the DOI in your browser.
+- It sends nothing about you over the network. It contacts GitHub only to check for updates (at most once a day, or never if you choose) and to download an update. It contacts PubMed when you search and about once a week to check for retractions and corrections, and sends only fixed search terms and paper IDs. Turn off **Share research findings** to stop the weekly check. Clicking a source link opens the DOI in your browser.
 - Your settings and counts stay on your computer:
   - Windows: `eyegor_data.json` next to `Eyegor.exe`.
   - macOS: `~/Library/Application Support/Eyegor/`.
@@ -159,7 +160,7 @@ Eyegor was built with AI assistance from **Claude Opus 5.5 and 5.6** (Anthropic)
 
 - **Code:** writing and revising the app, the installer and the build scripts.
 - **Documentation:** drafting this README and the guides in `docs/`.
-- **Research facts:** finding studies and drafting the one-line summaries. Each built-in reference was checked against its PubMed record (title, first author, year, journal, DOI). The summaries are based on abstracts, not full papers. New findings from the optional daily refresh stay *pending* until a person approves them in the app.
+- **Research facts:** finding studies and drafting the one-line summaries. Each built-in reference was checked against its PubMed record (title, first author, year, journal, DOI). The summaries are based on abstracts, not full papers. Papers added later are shown by their own title, taken from PubMed, with no AI summary.
 
 The AI is credited here, not as a git author or co-author: AI tools are tools, not authors. The maintainer is responsible for the content.
 
