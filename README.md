@@ -122,7 +122,17 @@ Open an Issue for bugs or ideas (Mac testers especially welcome!), or make a bra
 
 **Made by Babak Safa (Safa Lab).**
 
-<sub>AI assistance: Claude Opus 5.5 (Anthropic).</sub> The research summaries were drafted with AI assistance and checked against PubMed, and a lab member reviews them before they're shared. The logo shows the lab's own iris images.
+<sub>AI assistance: Claude Opus 5.5 (Anthropic).</sub> The logo shows the lab's own iris images.
+
+### AI use statement
+
+Eyegor was built with AI assistance from **Claude Opus 5.5** (Anthropic), used through Claude Code. Babak Safa came up with the idea, directed the design, and tested and accepted each version. Claude was used for:
+
+- **Code:** writing and revising the app, the installer and the build scripts.
+- **Documentation:** drafting this README and the guides in `docs/`.
+- **Research facts:** finding studies and drafting the one-line summaries. Each built-in reference was checked against its PubMed record (title, first author, year, journal, DOI). The summaries are based on abstracts, not full papers. New findings from the optional daily refresh stay *pending* until a person approves them in the app.
+
+The AI is credited here, not as a git author or co-author: AI tools are tools, not authors. The maintainer is responsible for the content.
 
 ## License
 

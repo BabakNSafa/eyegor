@@ -938,8 +938,9 @@ class Eyegor:
           "Settings > Start Eyegor " + ("with Windows." if IS_WIN else "at login."))
         t.insert("end", "Credits\n", "h2")
         t.insert("end", f"Made by {MAKER}.\n")
-        t.insert("end", f"AI assistance: {AI_HELP}. Research summaries were drafted with Claude "
-                 "and checked against PubMed.\n", "small")
+        t.insert("end", f"AI assistance: {AI_HELP}, used to write the code and docs and to draft the "
+                 "research summaries, which were checked against PubMed. Babak Safa designed, directed "
+                 "and tested Eyegor; the AI is a tool, not an author.\n", "small")
         t.insert("end", "License: MIT. The Safa Lab logo is excluded (all rights reserved).\n", "small")
         t.config(state="disabled")
 
