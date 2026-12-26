@@ -940,6 +940,7 @@ class Eyegor:
         t.insert("end", f"Made by {MAKER}.\n")
         t.insert("end", f"AI assistance: {AI_HELP}. Research summaries were drafted with Claude "
                  "and checked against PubMed.\n", "small")
+        t.insert("end", "License: MIT. The Safa Lab logo is excluded (all rights reserved).\n", "small")
         t.config(state="disabled")
 
     def open_review(self):

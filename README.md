@@ -116,7 +116,7 @@ GitHub Actions builds both apps on every push to `main`. Pushing a tag such as `
 
 ## Contributing
 
-Lab members: open an Issue for bugs or ideas (Mac testers especially welcome!), or make a branch and open a pull request.
+Open an Issue for bugs or ideas (Mac testers especially welcome!), or make a branch and open a pull request.
 
 ## Credits
 
@@ -126,4 +126,6 @@ Lab members: open an Issue for bugs or ideas (Mac testers especially welcome!), 
 
 ## License
 
-No license has been chosen yet, so all rights are reserved by Safa Lab for now. Please don't redistribute outside the lab until the PI picks a license.
+Eyegor's code, docs and character art are released under the **[MIT License](LICENSE)**.
+
+**Exception:** the Safa Lab logo (`assets/safa-lab-logo.png`, `assets/safa-lab-logo-small.png`) is **not** covered by the MIT License. All rights are reserved by Safa Lab. If you fork or redistribute a modified Eyegor, please remove or replace the logo; Eyegor runs fine without it. See [LICENSE](LICENSE) for details.

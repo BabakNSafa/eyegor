@@ -8,3 +8,4 @@ __pycache__/
 # personal state (never commit)
 eyegor_data.json
 eyegor.lock
+.venv-build/
